@@ -4,7 +4,7 @@
 - Goal ID: 20261130-gui-orphan-guard-and-pipe-acls
 - Outcome: In `conduit-openssh`, the main `ssh` child dies with the GUI on macOS (as it already does on Linux and Windows, now proven by tests), and on Windows the per-Tunnel agent pipe and runtime directory grant access only to the current user.
 - Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
-- Goal status: executing
+- Goal status: awaiting-acceptance
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: phase-0003
 
@@ -29,17 +29,17 @@
 - [done] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0003 done on the Windows host; all phases done
+- Current position: Gate D passed; awaiting user acceptance
 - Next role: planner
-- Next action: the user pushes this branch's commits back; the planner reviews phase-0003's Evidence and runs Full verification for review and acceptance
+- Next action: user accepts; then complete the ledger. The branch is pushed (PR #1), so integrate with a squash merge rather than rewriting the branch
 - Last verified evidence: on the Windows host, `conduit-openssh` clippy and tests passed, the Job Object kill test passed 5 times, and the pipe, runtime dir and file DACLs read back owner-only for the `whoami /user` SID, with no code changes (2026-11-30)
 - Blockers: none
 
 ## Review
-- Reviewed by: none
-- Verification result: none
-- Diff reviewed: none
-- Findings: none
+- Reviewed by: planner (Claude Fable 5), 2026-11-30
+- Verification result: Full verification passed on macOS (GUI gate exit 0, 667 Rust tests passed, Windows clippy for conduit-openssh clean). PR #1 CI green on ubuntu-22.04, macos-latest, windows-latest after fix-up d8548c1. Windows host (phase-0003, plain local account): conduit-openssh clippy and 45 lib tests passed, kill test 5/5, pipe, runtime dir and file DACLs owner-only for the `whoami /user` SID.
+- Diff reviewed: 51dd1f0..HEAD, read in full; 13 paths, all inside a phase's Scope; 12 commits, all with the Goal-ID trailer, no merges or foreign commits
+- Findings: no code findings. One CI round trip, already fixed in phase-0002 sub-task 6 (DACL tests compared SIDs as text; the CI runner prints as the alias `LA`). `current_user_sid()` runs once per pipe instance, a cheap token query per accepted agent connection, accepted as is.
 
 ## Log
 - created ledger with 3 phases. Survey: Windows already guards both `ssh` processes with per-child Job Objects (`orphan::JobGuard`) and macOS guards only the hop-proxy's inner `ssh` (`watch_parent` in `conduit-worker`); the main `ssh` is unguarded on macOS. `docs/OPTIMIZATION.md` in the workspace described this wrongly and is corrected after this goal
@@ -54,3 +54,4 @@
 - re-delegated phase-0003 to the Windows-host executor
 - began phase-0003 (executor, Windows host)
 - closed phase-0003 (every Verify command passed on Windows; no fix-up needed)
+- planner fetched phase-0003 (0bf7ac4, 4072bde), checked its Evidence, ran Gate D: passed; awaiting acceptance
