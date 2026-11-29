@@ -6,7 +6,7 @@
 - Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0001
+- Last completed phase: phase-0002
 
 ## Execution
 - Execution mode: delegated
@@ -25,14 +25,14 @@
 
 ## Phases
 - [done] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
-- [ongoing] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
+- [done] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0002 reopened for a test fix-up
-- Next role: planner
-- Next action: finish phase-0002 sub-task 6, then re-delegate phase-0003
-- Last verified evidence: Full verification (GUI gate plus Windows clippy) passed on macOS (2026-11-30)
+- Current position: phase-0003 delegated
+- Next role: executor
+- Next action: execute phase-0003 on the Windows host (the branch is pushed; the Windows agent runs it; the user pushes its commits back; executors never push)
+- Last verified evidence: PR #1 CI green on Linux, macOS, and Windows after fix-up d8548c1, including the Windows DACL and Job Object kill tests (2026-11-30)
 - Blockers: none
 
 ## Review
@@ -50,3 +50,5 @@
 - closed phase-0002 (owner-only Windows DACLs and the Job Object kill test; compile-checked for x86_64-pc-windows-gnu)
 - delegated phase-0003 to a Windows-host executor
 - phase-0003 taken back before it started; phase-0002 reopened: Windows CI showed correct DACLs, but the tests compared SIDs as text and the runner account prints as the alias `LA`
+- closed phase-0002 again after the fix-up; PR #1 CI green on all platforms
+- re-delegated phase-0003 to the Windows-host executor
