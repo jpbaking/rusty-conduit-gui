@@ -40,6 +40,7 @@ import type {
   PortConflictReport,
   SessionProfile,
   ShellSnapshot,
+  RuntimeSnapshots,
   StateSummary,
   VaultStatus,
 } from "./types";
@@ -438,6 +439,7 @@ function mockRouteTest(args?: Record<string, unknown>): RouteTestResult {
 
 function mockAccessRecords(): AccessRecordView[] {
   return Array.from({ length: 5 }, (_, i) => ({
+    seq: i,
     kind: i % 2 === 0 ? "http" : "socks",
     ts_ms: Date.now() - (5 - i) * 1000,
     direction: "forward",
@@ -455,6 +457,10 @@ function mockAccessRecords(): AccessRecordView[] {
     duration_ms: 120 * (i + 1),
   }));
 }
+
+/** The `sinceSeq` cursor of a log query; `null` asks for every entry. */
+const sinceSeq = (args?: Record<string, unknown>): number | null =>
+  (args?.sinceSeq as number | null | undefined) ?? null;
 
 const NOT_HANDLED = Symbol("not handled");
 
@@ -639,13 +645,13 @@ function dispatchV2(command: string, args?: Record<string, unknown>): unknown {
       return structuredClone(p.snapshot);
     }
     case "get_proxy_logs":
-      return v2Logs(findProxy(args).profile.name);
+      return v2Logs(findProxy(args).profile.name).filter((x) => x.seq > (sinceSeq(args) ?? -1));
     case "clear_proxy_logs":
     case "clear_tunnel_logs":
       return null;
     case "get_proxy_access_records":
       findProxy(args);
-      return mockAccessRecords();
+      return mockAccessRecords().filter((x) => x.seq > (sinceSeq(args) ?? -1));
     case "test_route":
       return mockRouteTest(args);
     case "test_upstream": {
@@ -723,7 +729,7 @@ function dispatchV2(command: string, args?: Record<string, unknown>): unknown {
       return null;
     }
     case "get_tunnel_logs":
-      return v2Logs(findTunnel(args).profile.name);
+      return v2Logs(findTunnel(args).profile.name).filter((x) => x.seq > (sinceSeq(args) ?? -1));
     case "test_tunnel_chain": {
       const t = findTunnel(args);
       return {
@@ -786,6 +792,13 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
         host_count: hosts.length,
         key_count: keys.length,
       } satisfies StateSummary;
+    case "get_runtime_snapshots":
+      return {
+        config_revision: 0,
+        vault: { ...vault },
+        proxies: proxies.map((p) => structuredClone(p.snapshot)),
+        tunnels: tunnels.map((t) => structuredClone(t.snapshot)),
+      } satisfies RuntimeSnapshots;
 
     case "trust_tested_host_key": {
       const seen = testedKeys.get(String(args?.id));

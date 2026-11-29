@@ -236,7 +236,7 @@ impl Fixture {
 
     /// Scans a Tunnel's logs and everything the UI can read about it.
     fn assert_tunnel_clean(&self, id: TunnelId) -> usize {
-        let logs = self.controller.get_tunnel_logs(id, None).unwrap();
+        let logs = self.controller.get_tunnel_logs(id, None, None).unwrap();
         for line in &logs {
             assert_clean("tunnel log", line.text.as_bytes(), &self.forbidden);
         }
@@ -708,15 +708,15 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
     assert!(!response.starts_with("HTTP/1.1 200"), "the upstream must reject the CONNECT");
     assert_clean("proxy response", response.as_bytes(), &fx.forbidden);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while fx.controller.get_proxy_access_records(proxy, None).unwrap().is_empty()
+    while fx.controller.get_proxy_access_records(proxy, None, None).unwrap().is_empty()
         && tokio::time::Instant::now() < deadline
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let records = fx.controller.get_proxy_access_records(proxy, None).unwrap();
+    let records = fx.controller.get_proxy_access_records(proxy, None, None).unwrap();
     assert!(!records.is_empty(), "the CONNECT must be recorded");
     assert_clean("access records", &serde_json::to_vec(&records).unwrap(), &fx.forbidden);
-    let proxy_logs = fx.controller.get_proxy_logs(proxy, None).unwrap();
+    let proxy_logs = fx.controller.get_proxy_logs(proxy, None, None).unwrap();
     assert!(!proxy_logs.is_empty(), "the Proxy must log its start");
     for line in &proxy_logs {
         assert_clean("proxy log", line.text.as_bytes(), &fx.forbidden);
@@ -766,7 +766,7 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
     })
     .await;
     assert_clean("tunnel failure", reason.as_bytes(), &fx.forbidden);
-    let tunnel_logs = fx.controller.get_tunnel_logs(tunnel, None).unwrap();
+    let tunnel_logs = fx.controller.get_tunnel_logs(tunnel, None, None).unwrap();
     assert!(!tunnel_logs.is_empty(), "the failed Tunnel attempt must be logged");
     for line in &tunnel_logs {
         assert_clean("tunnel log", line.text.as_bytes(), &fx.forbidden);

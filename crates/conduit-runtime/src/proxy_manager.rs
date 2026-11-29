@@ -228,43 +228,63 @@ pub struct UpstreamProbeResult {
 /// Bounded buffer of structured [`AccessRecord`]s for the log drawer; oldest dropped first.
 #[derive(Clone)]
 pub struct AccessRecordBuffer {
-    inner: Arc<Mutex<VecDeque<AccessRecord>>>,
+    inner: Arc<Mutex<AccessRing>>,
     capacity: usize,
+}
+
+struct AccessRing {
+    /// Each record with its `seq`, which increases by one per record and is never reused,
+    /// even after [`AccessRecordBuffer::clear`].
+    records: VecDeque<(u64, AccessRecord)>,
+    next_seq: u64,
 }
 
 impl AccessRecordBuffer {
     pub fn new(capacity: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(VecDeque::with_capacity(capacity.min(1024)))),
+            inner: Arc::new(Mutex::new(AccessRing {
+                records: VecDeque::with_capacity(capacity.min(1024)),
+                next_seq: 0,
+            })),
             capacity: capacity.max(1),
         }
     }
 
     pub fn push(&self, record: AccessRecord) {
-        let mut records = lock(&self.inner);
-        while records.len() >= self.capacity {
-            records.pop_front();
+        let mut ring = lock(&self.inner);
+        while ring.records.len() >= self.capacity {
+            ring.records.pop_front();
         }
-        records.push_back(record);
+        let seq = ring.next_seq;
+        ring.next_seq += 1;
+        ring.records.push_back((seq, record));
     }
 
     /// The newest `limit` records (all when `None`), oldest first.
     pub fn query(&self, limit: Option<usize>) -> Vec<AccessRecord> {
-        let records = lock(&self.inner);
-        let skip = limit.map_or(0, |l| records.len().saturating_sub(l));
-        records.iter().skip(skip).cloned().collect()
+        self.query_since(None, limit).into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// Records with `seq` above `since` (every record when `None`), then the newest `limit` of
+    /// those, oldest first.
+    pub fn query_since(&self, since: Option<u64>, limit: Option<usize>) -> Vec<(u64, AccessRecord)> {
+        let ring = lock(&self.inner);
+        let start = since.map_or(0, |s| ring.records.partition_point(|(seq, _)| *seq <= s));
+        let newer = ring.records.len() - start;
+        let skip = start + limit.map_or(0, |n| newer.saturating_sub(n));
+        ring.records.iter().skip(skip).cloned().collect()
     }
 
     pub fn len(&self) -> usize {
-        lock(&self.inner).len()
+        lock(&self.inner).records.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        lock(&self.inner).is_empty()
+        lock(&self.inner).records.is_empty()
     }
 
     pub fn clear(&self) {
-        lock(&self.inner).clear();
+        lock(&self.inner).records.clear();
     }
 
     /// A sink feeding this buffer, for [`AccessLogger::with_sink`].
@@ -1613,6 +1633,37 @@ mod tests {
         assert!(buffer.is_empty());
         assert_eq!(buffer.query(None).len(), 0);
         assert_eq!(buffer.len(), 0);
+    }
+
+    #[test]
+    fn access_records_seq_survives_clear() {
+        use rusty_conduit_engine::logging::SocksLogRecord;
+        let record = || {
+            AccessRecord::Socks(SocksLogRecord {
+                ts: std::time::SystemTime::UNIX_EPOCH.into(),
+                direction: None,
+                client: SocketAddr::from(([127, 0, 0, 1], 1)),
+                proto: "socks5".into(),
+                cmd: "CONNECT".into(),
+                target: "example.com:443".into(),
+                rule: String::new(),
+                profile: "direct".into(),
+                upstream: "direct".into(),
+                status: "ok".into(),
+                bytes_in: 0,
+                bytes_out: 0,
+                duration_ms: 0,
+            })
+        };
+        let buffer = AccessRecordBuffer::new(4);
+        buffer.push(record());
+        buffer.push(record());
+        buffer.clear();
+        buffer.push(record());
+        let records = buffer.query_since(None, None);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, 2);
+        assert!(buffer.query_since(Some(2), None).is_empty());
     }
 
     // ------------------------------------------------------------------ route tester

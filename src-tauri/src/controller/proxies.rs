@@ -49,6 +49,8 @@ pub struct ProxySaveResult {
 /// A structured access record for the log drawer. `upstream` is always redacted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccessRecordView {
+    /// Increases by one per record; never reused, even after a clear.
+    pub seq: u64,
     /// `http` or `socks`.
     pub kind: &'static str,
     /// Unix time in milliseconds.
@@ -71,13 +73,15 @@ pub struct AccessRecordView {
     pub duration_ms: u64,
 }
 
-impl From<&AccessRecord> for AccessRecordView {
-    fn from(record: &AccessRecord) -> Self {
+impl From<&(u64, AccessRecord)> for AccessRecordView {
+    fn from(entry: &(u64, AccessRecord)) -> Self {
+        let (seq, record) = entry;
         let ms = |ts: time::OffsetDateTime| {
             i64::try_from(ts.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
         };
         match record {
             AccessRecord::Http(r) => Self {
+                seq: *seq,
                 kind: record.kind(),
                 ts_ms: ms(r.ts),
                 direction: r.direction.map(|d| d.as_str()),
@@ -95,6 +99,7 @@ impl From<&AccessRecord> for AccessRecordView {
                 duration_ms: r.duration_ms,
             },
             AccessRecord::Socks(r) => Self {
+                seq: *seq,
                 kind: record.kind(),
                 ts_ms: ms(r.ts),
                 direction: r.direction.map(|d| d.as_str()),
@@ -254,8 +259,13 @@ impl AppController {
         Ok(self.proxies().snapshot(id)?)
     }
 
-    pub fn get_proxy_logs(&self, id: ProxyId, limit: Option<usize>) -> Result<Vec<LogLine>, AppError> {
-        Ok(self.proxies().logs(id)?.query(limit))
+    pub fn get_proxy_logs(
+        &self,
+        id: ProxyId,
+        limit: Option<usize>,
+        since_seq: Option<u64>,
+    ) -> Result<Vec<LogLine>, AppError> {
+        Ok(self.proxies().logs(id)?.query_since(since_seq, limit))
     }
 
     /// Clears both the Proxy's log lines and its structured access records.
@@ -269,11 +279,12 @@ impl AppController {
         &self,
         id: ProxyId,
         limit: Option<usize>,
+        since_seq: Option<u64>,
     ) -> Result<Vec<AccessRecordView>, AppError> {
         Ok(self
             .proxies()
             .access_records(id)?
-            .query(limit)
+            .query_since(since_seq, limit)
             .iter()
             .map(AccessRecordView::from)
             .collect())
@@ -571,10 +582,10 @@ mod tests {
         c.restart_proxy(id).await.unwrap();
         assert!(!c.proxies().snapshot(id).unwrap().restart_required);
 
-        assert!(c.get_proxy_logs(id, Some(50)).unwrap().iter().any(|l| l.text.contains("reloaded")));
-        assert!(c.get_proxy_access_records(id, None).unwrap().is_empty());
+        assert!(c.get_proxy_logs(id, Some(50), None).unwrap().iter().any(|l| l.text.contains("reloaded")));
+        assert!(c.get_proxy_access_records(id, None, None).unwrap().is_empty());
         c.clear_proxy_logs(id).unwrap();
-        assert!(c.get_proxy_logs(id, None).unwrap().is_empty());
+        assert!(c.get_proxy_logs(id, None, None).unwrap().is_empty());
 
         c.stop_proxy(id).await.unwrap();
         assert!(matches!(

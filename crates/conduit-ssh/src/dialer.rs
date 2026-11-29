@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use russh::ChannelOpenFailure;
-use rusty_conduit_engine::upstream::{DialFuture, UpstreamDialer, UpstreamStream};
+use rusty_conduit_engine::upstream::{DialError, DialFuture, UpstreamDialer, UpstreamStream};
 
 use crate::chain::SshChain;
 
@@ -124,10 +124,11 @@ fn map_open_error(error: &russh::Error, host: &str, port: u16) -> io::Error {
 }
 
 fn not_connected(host: &str, port: u16) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotConnected,
-        format!("SSH chain is not connected, cannot reach {host}:{port}"),
-    )
+    DialError::NotConnected {
+        kind: io::ErrorKind::NotConnected,
+        message: format!("SSH chain is not connected, cannot reach {host}:{port}"),
+    }
+    .into_io()
 }
 
 /// SSH expects a bare IPv6 literal, while the engine may pass one in brackets.
@@ -181,6 +182,14 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    }
+
+    #[test]
+    fn disconnected_dialer_error_is_typed_not_connected() {
+        assert!(matches!(
+            rusty_conduit_engine::upstream::dial_error(&not_connected("h", 1)),
+            DialError::NotConnected { kind: io::ErrorKind::NotConnected, .. }
+        ));
     }
 
     #[test]

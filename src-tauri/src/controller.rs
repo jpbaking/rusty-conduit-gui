@@ -30,8 +30,8 @@ use conduit_core::{
     StorageError, Tunnel, ValidateError,
 };
 use conduit_runtime::{
-    HostKeyPrompt, ManagerConfig, ProxyError, ProxyEvent, ProxyManager, TunnelError, TunnelEvent,
-    TunnelEventReceiver, TunnelManager,
+    HostKeyPrompt, ManagerConfig, ProxyError, ProxyEvent, ProxyManager, ProxySnapshot, TunnelError,
+    TunnelEvent, TunnelEventReceiver, TunnelManager, TunnelSnapshot,
 };
 use conduit_vault::{
     generate_dek, Argon2Params, KeyringBackend, OsKeyringBackend, Vault, VaultError, VaultHeader,
@@ -179,6 +179,16 @@ pub struct StateSummary {
     pub key_count: usize,
 }
 
+/// Live state for the Manage Window's poll. Holds no saved profiles, so it stays small.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuntimeSnapshots {
+    /// Changes after every config save and vault state change; reload the lists when it does.
+    pub config_revision: u64,
+    pub vault: VaultStatus,
+    pub proxies: Vec<ProxySnapshot>,
+    pub tunnels: Vec<TunnelSnapshot>,
+}
+
 /// Opaque result of storing a secret. Never carries the secret itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SecretMeta {
@@ -229,6 +239,8 @@ struct Inner {
     /// The unknown key each Tunnel's latest chain test saw, so the user can trust exactly it.
     /// Keyed by the Tunnel UUID.
     tested_host_keys: Mutex<HashMap<Uuid, HostKeyPrompt>>,
+    /// Goes up after every config save and vault state change.
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 /// The application backend. Cloning yields another handle to the same state.
@@ -357,6 +369,7 @@ impl AppController {
                 known_hosts_save: Mutex::new(()),
                 vault_lifecycle: Mutex::new(()),
                 tested_host_keys: Mutex::new(HashMap::new()),
+                changes: tokio::sync::watch::channel(0).0,
             }),
         })
     }
@@ -394,6 +407,20 @@ impl AppController {
         self.inner.tunnels.subscribe_events()
     }
 
+    /// Wakes after every config save and vault state change.
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.changes.subscribe()
+    }
+
+    /// Config saves and vault state changes since the app started.
+    pub fn config_revision(&self) -> u64 {
+        *self.inner.changes.borrow()
+    }
+
+    fn bump_revision(&self) {
+        self.inner.changes.send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
     pub(crate) fn argon(&self) -> Argon2Params {
         self.inner.argon
     }
@@ -426,6 +453,7 @@ impl AppController {
         let output = change(&mut draft)?;
         save_app_config(&self.inner.paths.config, &draft)?;
         *config = draft;
+        self.bump_revision();
         Ok(output)
     }
 
@@ -501,6 +529,17 @@ impl AppController {
         }
     }
 
+    /// The revision is read first, so a save racing this call shows up on the next poll.
+    pub fn get_runtime_snapshots(&self) -> RuntimeSnapshots {
+        let config_revision = self.config_revision();
+        RuntimeSnapshots {
+            config_revision,
+            vault: self.vault_status(),
+            proxies: self.proxies().snapshots(),
+            tunnels: self.tunnels().snapshots(),
+        }
+    }
+
     pub fn vault_status(&self) -> VaultStatus {
         VaultStatus {
             initialized: self.inner.paths.vault.exists(),
@@ -513,7 +552,7 @@ impl AppController {
     /// unlocked; removing does not. The master password keeps working either way.
     pub async fn set_vault_keyring(&self, enabled: bool) -> Result<VaultStatus, AppError> {
         let controller = self.clone();
-        run_blocking(move || {
+        let result = run_blocking(move || {
             let inner = &controller.inner;
             let _lifecycle = lock(&inner.vault_lifecycle);
             let marker = &inner.paths.vault_keyring;
@@ -536,7 +575,9 @@ impl AppController {
             }
             Ok(())
         })
-        .await?;
+        .await;
+        self.bump_revision();
+        result?;
         Ok(self.vault_status())
     }
 
@@ -549,7 +590,7 @@ impl AppController {
     ) -> Result<VaultStatus, AppError> {
         password::check_new_password(&password, "master password")?;
         let controller = self.clone();
-        run_blocking(move || {
+        let result = run_blocking(move || {
             let inner = &controller.inner;
             let _lifecycle = lock(&inner.vault_lifecycle);
             if inner.paths.vault.exists() {
@@ -573,7 +614,9 @@ impl AppController {
             *controller.vault_write() = vault;
             Ok(())
         })
-        .await?;
+        .await;
+        self.bump_revision();
+        result?;
         self.on_vault_unlocked().await;
         Ok(self.vault_status())
     }
@@ -596,7 +639,7 @@ impl AppController {
             ));
         }
         let controller = self.clone();
-        run_blocking(move || {
+        let result = run_blocking(move || {
             let inner = &controller.inner;
             let _lifecycle = lock(&inner.vault_lifecycle);
             if !inner.paths.vault.exists() {
@@ -628,7 +671,9 @@ impl AppController {
             }
             Ok(())
         })
-        .await?;
+        .await;
+        self.bump_revision();
+        result?;
         self.on_vault_unlocked().await;
         Ok(self.vault_status())
     }
@@ -666,7 +711,7 @@ impl AppController {
         unlock: impl FnOnce(&mut Vault, &dyn KeyringBackend) -> Result<(), VaultError> + Send + 'static,
     ) -> Result<VaultStatus, AppError> {
         let controller = self.clone();
-        run_blocking(move || {
+        let result = run_blocking(move || {
             let inner = &controller.inner;
             let _lifecycle = lock(&inner.vault_lifecycle);
             if !inner.paths.vault.exists() {
@@ -681,7 +726,9 @@ impl AppController {
             controller.purge_retired_records();
             Ok(())
         })
-        .await?;
+        .await;
+        self.bump_revision();
+        result?;
         self.on_vault_unlocked().await;
         Ok(self.vault_status())
     }
@@ -711,6 +758,7 @@ impl AppController {
     /// Wipes the in-memory key. Connected sessions stay up; reconnects then wait in `Locked`.
     pub fn lock_vault(&self) -> VaultStatus {
         self.vault_write().lock();
+        self.bump_revision();
         self.vault_status()
     }
 }
@@ -747,6 +795,19 @@ mod tests {
     use super::*;
     use conduit_core::{HostKeyLookup, HostKeyRecord, Timestamp};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn config_revision_counts_config_saves_and_vault_changes() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let changes = c.subscribe_changes();
+        let start = c.config_revision();
+        c.lock_vault();
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(c.config_revision(), start + 1);
+        c.upsert_host(host("h", 22, vec![])).unwrap();
+        assert!(c.config_revision() > start + 1);
+    }
 
     #[tokio::test]
     async fn notify_system_wake_is_callable_without_tunnels() {

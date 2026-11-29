@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import type { OpenSshBinaryInfo, SessionState } from "./types.ts";
 import {
+  appendBounded,
   caExpiry,
   checkStatus,
   formatBytes,
@@ -256,5 +257,17 @@ describe("caExpiry", () => {
     assert.deepEqual(caExpiry(now + day + 60, now), { tone: "busy", label: "Expires in 1 day" });
     assert.deepEqual(caExpiry(now + 30 * day + 60, now), { tone: "busy", label: "Expires in 30 days" });
     assert.equal(caExpiry(now + 90 * day, now).tone, "ok");
+  });
+});
+
+describe("appendBounded", () => {
+  test("keeps the newest items up to the limit", () => {
+    assert.deepEqual(appendBounded([1, 2, 3], [4, 5], 4), [2, 3, 4, 5]);
+    assert.deepEqual(appendBounded([1], [2], 4), [1, 2]);
+  });
+
+  test("returns the same array when nothing is new", () => {
+    const current = [1];
+    assert.equal(appendBounded(current, [], 4), current);
   });
 });

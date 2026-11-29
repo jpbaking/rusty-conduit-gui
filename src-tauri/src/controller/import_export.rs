@@ -127,7 +127,7 @@ fn summarize(profiles: &[UpstreamProfile], secrets: &[ExtractedSecret]) -> Vec<I
 }
 
 /// Rules across the unified table and the split overrides.
-fn rule_count(routing: &RoutingTablesConfig) -> usize {
+pub(crate) fn rule_count(routing: &RoutingTablesConfig) -> usize {
     routing.rules.len()
         + routing.http.as_ref().map_or(0, |t| t.rules.len())
         + routing.socks.as_ref().map_or(0, |t| t.rules.len())

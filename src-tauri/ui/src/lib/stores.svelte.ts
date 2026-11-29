@@ -311,6 +311,8 @@ class AppStore {
   #pollTimer: ReturnType<typeof setInterval> | null = null;
   #started = false;
   #snapshotsInFlight = 0;
+  /** `config_revision` when the lists were last loaded; a different one means they are stale. */
+  #configRevision: number | null = null;
   /** Events received while a snapshot was loading. They may be newer than that snapshot. */
   #v2EventsDuringSnapshot: V2Event[] = [];
   /** Password records no longer used by an edit. Deleted once nothing saved refers to them. */
@@ -352,6 +354,7 @@ class AppStore {
   async refresh(): Promise<boolean> {
     this.#snapshotsInFlight += 1;
     try {
+      const revision = (await api.getRuntimeSnapshots()).config_revision;
       const [hosts, presets, keys, cas, vault, pins, proxies, tunnels, library] =
         await Promise.all([
           api.listHosts(),
@@ -374,6 +377,7 @@ class AppStore {
       this.cas = cas;
       this.setVault(vault);
       this.pins = pins;
+      this.#configRevision = revision;
       return true;
     } catch (error) {
       this.notice = errorMessage(error);
@@ -491,21 +495,16 @@ class AppStore {
     return null;
   }
 
-  /** Stats and vault state have no events, so they are polled while the page is visible. */
+  /** Runtime state and the vault are polled while the page is visible; the lists reload only when `config_revision` changes. */
   async pollRuntime(): Promise<void> {
     if (document.hidden || this.#snapshotsInFlight > 0) return;
     this.#snapshotsInFlight += 1;
     let needsReload = false;
     try {
-      const summary = await api.getStateSummary();
-      this.setVault(summary.vault);
-      needsReload =
-        summary.host_count !== this.hosts.length ||
-        summary.key_count !== this.keys.length;
-      const [proxies, tunnels] = await Promise.all([api.listProxies(), api.listTunnels()]);
-      needsReload ||=
-        proxies.length !== this.proxies.length || tunnels.length !== this.tunnels.length;
-      this.#mergeV2Runtime(proxies, tunnels);
+      const snapshots = await api.getRuntimeSnapshots();
+      this.setVault(snapshots.vault);
+      needsReload = snapshots.config_revision !== this.#configRevision;
+      this.#mergeV2Runtime(snapshots.proxies, snapshots.tunnels);
     } catch {
       // A missed poll is harmless. The next one retries.
     } finally {
@@ -776,6 +775,7 @@ class AppStore {
   async refreshV2(): Promise<boolean> {
     this.#snapshotsInFlight += 1;
     try {
+      const revision = (await api.getRuntimeSnapshots()).config_revision;
       const [proxies, tunnels, library] = await Promise.all([
         api.listProxies(),
         api.listTunnels(),
@@ -785,6 +785,7 @@ class AppStore {
       this.tunnels = tunnels;
       this.profileLibrary = library;
       this.#reconcileV2Selection();
+      this.#configRevision = revision;
       return true;
     } catch (error) {
       this.notice = errorMessage(error);
@@ -1241,9 +1242,9 @@ class AppStore {
     );
   }
 
-  #mergeV2Runtime(proxies: ProxyView[], tunnels: TunnelView[]): void {
-    const proxyById = new Map<ProxyId, ProxySnapshot>(proxies.map((p) => [p.profile.id, p.snapshot]));
-    const tunnelById = new Map<TunnelId, TunnelSnapshot>(tunnels.map((t) => [t.profile.id, t.snapshot]));
+  #mergeV2Runtime(proxies: ProxySnapshot[], tunnels: TunnelSnapshot[]): void {
+    const proxyById = new Map<ProxyId, ProxySnapshot>(proxies.map((s) => [s.id, s]));
+    const tunnelById = new Map<TunnelId, TunnelSnapshot>(tunnels.map((s) => [s.id, s]));
     this.proxies = this.proxies.map((p) => {
       const snapshot = proxyById.get(p.profile.id);
       return snapshot ? { ...p, snapshot } : p;

@@ -24,7 +24,8 @@ use crate::window::{
 pub const HOST_WAIT: Duration = Duration::from_secs(10);
 /// How often the host is checked during that wait.
 const HOST_POLL: Duration = Duration::from_millis(250);
-/// Catches changes that raise no runtime event: profile edits and vault lock changes.
+/// How often tray host availability is rechecked after the login wait. The menu itself is
+/// rebuilt only after a config, vault, Proxy, or Tunnel change.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 /// A second Quit within this time confirms the first.
 const QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(10);
@@ -90,7 +91,7 @@ pub fn current_state(controller: &AppController) -> TrayState {
             enabled: view.profile.enabled,
             state: view.snapshot.state,
             listeners: view.snapshot.listeners,
-            rule_count: view.profile.routing.rules.len(),
+            rule_count: crate::controller::import_export::rule_count(&view.profile.routing),
             profiles: view.profile.profiles.into_iter().map(|p| p.name).collect(),
         })
         .collect();
@@ -215,6 +216,10 @@ pub async fn run_bridge<B, S>(
     let mut proxy_events_open = true;
     let mut tunnel_events = controller.subscribe_tunnel_events();
     let mut tunnel_events_open = true;
+    let mut changes = controller.subscribe_changes();
+    let mut changes_open = true;
+    // Set by anything that can change the menu; the menu is rebuilt only then.
+    let mut dirty = true;
     let quit = Arc::new(QuitGuard::default());
     let deadline = Instant::now() + HOST_WAIT;
     let mut waiting = true;
@@ -237,12 +242,18 @@ pub async fn run_bridge<B, S>(
             on_shell(&shell, |s| s.open_manage_window()).await;
         }
 
-        let model = current_model(&controller);
-        if shown.as_ref() != Some(&model) {
-            match backend.update(model.clone()) {
-                Ok(()) => shown = Some(model),
-                Err(TrayError::Closed) => actions_open = false,
-                Err(error) => eprintln!("could not update the tray: {error}"),
+        if dirty {
+            dirty = false;
+            let model = current_model(&controller);
+            if shown.as_ref() != Some(&model) {
+                match backend.update(model.clone()) {
+                    Ok(()) => shown = Some(model),
+                    Err(TrayError::Closed) => actions_open = false,
+                    Err(error) => {
+                        eprintln!("could not update the tray: {error}");
+                        dirty = true;
+                    }
+                }
             }
         }
 
@@ -261,13 +272,21 @@ pub async fn run_bridge<B, S>(
             },
             // Any Proxy or Tunnel change redraws the menu on the next pass.
             event = proxy_events.recv(), if proxy_events_open => {
+                dirty = true;
                 if matches!(event, Err(RecvError::Closed)) {
                     proxy_events_open = false;
                 }
             }
             event = tunnel_events.recv(), if tunnel_events_open => {
+                dirty = true;
                 if matches!(event, Err(RecvError::Closed)) {
                     tunnel_events_open = false;
+                }
+            }
+            changed = changes.changed(), if changes_open => {
+                dirty = true;
+                if changed.is_err() {
+                    changes_open = false;
                 }
             }
             () = tokio::time::sleep(delay) => {}
@@ -412,7 +431,7 @@ mod tests {
     use conduit_core::{ListenerConfig, Proxy, ProxyId, Tunnel, TunnelId};
 
     use super::*;
-    use crate::controller::test_support::{controller, hop, TempDir};
+    use crate::controller::test_support::{controller, hop, unlocked, TempDir};
 
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
@@ -770,6 +789,35 @@ mod tests {
         assert_eq!(model.proxies[0].status, "Running");
         bridge.abort();
         controller.stop_all_v2().await;
+    }
+
+    #[tokio::test]
+    async fn tray_bridge_redraws_on_vault_lock_without_runtime_events() {
+        let dir = TempDir::new();
+        let controller = unlocked(&dir).await;
+        let backend = Arc::new(MockTrayBackend::default());
+        let shell = Arc::new(FakeShell::default());
+        let bridge = tokio::spawn(run_bridge(
+            controller.clone(),
+            Arc::clone(&backend),
+            Arc::clone(&shell),
+            false,
+        ));
+
+        while backend.update_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!backend.last_model().unwrap().vault_locked);
+        controller.lock_vault();
+        // Well inside REFRESH_INTERVAL, and locking raises no runtime event.
+        for _ in 0..200 {
+            if backend.last_model().is_some_and(|m| m.vault_locked) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(backend.last_model().unwrap().vault_locked);
+        bridge.abort();
     }
 
     #[test]

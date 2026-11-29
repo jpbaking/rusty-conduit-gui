@@ -6,6 +6,8 @@
 
 # Frontend dependencies. ui/dist stays tracked: tauri::generate_context!() needs it at build time.
 /src-tauri/ui/node_modules
+# IPC response fixtures, written by the commands.rs tests when CONDUIT_IPC_FIXTURES_DIR is set.
+/src-tauri/ui/src/lib/*.generated.ts
 
 # Staged conduit-worker sidecar binaries, created at packaging time.
 /src-tauri/binaries

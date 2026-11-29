@@ -28,7 +28,8 @@ use crate::controller::parity::{self, FilterMode, FilterTestResult, PortConflict
 use crate::controller::proxies::{AccessRecordView, ProxySaveResult, ProxyView};
 use crate::controller::tunnels::{TunnelChainTestResult, TunnelView};
 use crate::controller::{
-    run_blocking, AppController, AppError, SecretInput, SecretMeta, StateSummary, VaultStatus,
+    run_blocking, AppController, AppError, RuntimeSnapshots, SecretInput, SecretMeta,
+    StateSummary, VaultStatus,
 };
 use crate::platform;
 use crate::tray_bridge::quit_app;
@@ -183,6 +184,11 @@ pub async fn get_state_summary(c: Ctl<'_>) -> CmdResult<StateSummary> {
 }
 
 #[tauri::command]
+pub async fn get_runtime_snapshots(c: Ctl<'_>) -> CmdResult<RuntimeSnapshots> {
+    blocking(&c, |c| Ok(c.get_runtime_snapshots())).await
+}
+
+#[tauri::command]
 pub async fn list_hosts(c: Ctl<'_>) -> CmdResult<Vec<HostProfile>> {
     blocking(&c, |c| Ok(c.list_hosts())).await
 }
@@ -331,8 +337,13 @@ pub async fn set_proxy_override(
 }
 
 #[tauri::command]
-pub async fn get_proxy_logs(c: Ctl<'_>, id: ProxyId, limit: Option<usize>) -> CmdResult<Vec<LogLine>> {
-    blocking(&c, move |c| c.get_proxy_logs(id, limit)).await
+pub async fn get_proxy_logs(
+    c: Ctl<'_>,
+    id: ProxyId,
+    limit: Option<usize>,
+    since_seq: Option<u64>,
+) -> CmdResult<Vec<LogLine>> {
+    blocking(&c, move |c| c.get_proxy_logs(id, limit, since_seq)).await
 }
 
 #[tauri::command]
@@ -345,8 +356,9 @@ pub async fn get_proxy_access_records(
     c: Ctl<'_>,
     id: ProxyId,
     limit: Option<usize>,
+    since_seq: Option<u64>,
 ) -> CmdResult<Vec<AccessRecordView>> {
-    blocking(&c, move |c| c.get_proxy_access_records(id, limit)).await
+    blocking(&c, move |c| c.get_proxy_access_records(id, limit, since_seq)).await
 }
 
 /// Route Tester: evaluates `raw_target` against the draft `proxy`. Needs no vault.
@@ -439,8 +451,13 @@ pub async fn restart_tunnel(c: Ctl<'_>, id: TunnelId) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub async fn get_tunnel_logs(c: Ctl<'_>, id: TunnelId, limit: Option<usize>) -> CmdResult<Vec<LogLine>> {
-    blocking(&c, move |c| c.get_tunnel_logs(id, limit)).await
+pub async fn get_tunnel_logs(
+    c: Ctl<'_>,
+    id: TunnelId,
+    limit: Option<usize>,
+    since_seq: Option<u64>,
+) -> CmdResult<Vec<LogLine>> {
+    blocking(&c, move |c| c.get_tunnel_logs(id, limit, since_seq)).await
 }
 
 #[tauri::command]
@@ -711,6 +728,7 @@ macro_rules! ipc_handler {
             $crate::commands::start_all_v2,
             $crate::commands::stop_all_v2,
             $crate::commands::get_state_summary,
+            $crate::commands::get_runtime_snapshots,
             $crate::commands::list_hosts,
             $crate::commands::list_forward_presets,
             $crate::commands::upsert_forward_preset,
@@ -775,7 +793,7 @@ mod tests {
         "change_master_password",
         "import_key_pem", "generate_key", "rename_key", "delete_key", "list_keys",
         "set_password_secret", "import_mitm_ca", "rename_mitm_ca", "delete_mitm_ca", "list_mitm_cas",
-        "delete_secret", "get_state_summary",
+        "delete_secret", "get_state_summary", "get_runtime_snapshots",
         "list_hosts", "upsert_host", "delete_host",
         "list_forward_presets", "upsert_forward_preset", "delete_forward_preset",
         "restore_forward_presets", "trust_tested_host_key",
@@ -825,6 +843,7 @@ mod tests {
         _app: tauri::App<MockRuntime>,
         transcript: Vec<String>,
         called: BTreeSet<String>,
+        results: Vec<(String, Value)>,
     }
 
     impl Ipc {
@@ -840,7 +859,13 @@ mod tests {
             let window = WebviewWindowBuilder::new(&app, "main", Default::default())
                 .build()
                 .unwrap();
-            Self { window, _app: app, transcript: Vec::new(), called: BTreeSet::new() }
+            Self {
+                window,
+                _app: app,
+                transcript: Vec::new(),
+                called: BTreeSet::new(),
+                results: Vec::new(),
+            }
         }
 
         fn call(&mut self, cmd: &str, body: Value) -> Result<Value, Value> {
@@ -864,6 +889,9 @@ mod tests {
                 },
             )
             .map(|r| r.deserialize::<Value>().unwrap());
+            if let Ok(value) = &response {
+                self.results.push((cmd.to_owned(), value.clone()));
+            }
             self.transcript.push(match &response {
                 Ok(value) | Err(value) => value.to_string(),
             });
@@ -873,6 +901,26 @@ mod tests {
         fn ok(&mut self, cmd: &str, body: Value) -> Value {
             self.call(cmd, body)
                 .unwrap_or_else(|error| panic!("{cmd} failed: {error}"))
+        }
+
+        /// With `CONDUIT_IPC_FIXTURES_DIR` set, writes this test's successful responses to
+        /// `ipc-fixtures.<name>.generated.ts`, where `npm run check` checks each one against its
+        /// command's type in `CommandResults`. Null results (unit commands) are left out.
+        fn write_fixtures(&self, name: &str) {
+            let Some(dir) = std::env::var_os("CONDUIT_IPC_FIXTURES_DIR") else { return };
+            let mut out = String::from(
+                "// Generated by the IPC tests in src-tauri/src/commands.rs. Do not edit or commit.\n\
+                 import type { CommandResults } from \"./commands\";\n\nexport const fixtures = [\n",
+            );
+            for (cmd, value) in self.results.iter().filter(|(_, value)| !value.is_null()) {
+                let cmd = Value::from(cmd.as_str());
+                out.push_str(&format!(
+                    "  {{ cmd: {cmd}, result: {value} satisfies CommandResults[{cmd}] }},\n"
+                ));
+            }
+            out.push_str("];\n");
+            let path = std::path::Path::new(&dir).join(format!("ipc-fixtures.{name}.generated.ts"));
+            std::fs::write(&path, out).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
         }
 
         fn err(&mut self, cmd: &str, body: Value) -> Value {
@@ -1044,6 +1092,10 @@ mod tests {
 
         let summary = ipc.ok("get_state_summary", json!({}));
         assert_eq!((summary["host_count"].clone(), summary["key_count"].clone()), (json!(1), json!(3)));
+        let snapshots = ipc.ok("get_runtime_snapshots", json!({}));
+        assert_eq!(snapshots["vault"]["unlocked"], true);
+        assert_eq!(snapshots["tunnels"].as_array().unwrap().len(), 1);
+        assert!(snapshots["config_revision"].as_u64().unwrap() > 0);
         assert_eq!(ipc.ok("list_keys", json!({})).as_array().unwrap().len(), 3);
 
         // Host keys and diagnostics.
@@ -1189,6 +1241,7 @@ mod tests {
         for (name, bytes) in &on_disk {
             assert_clean(name, &String::from_utf8_lossy(bytes), &forbidden);
         }
+        ipc.write_fixtures("core");
     }
 
     #[test]
@@ -1280,6 +1333,7 @@ mod tests {
         assert_eq!(forced["override_profile"], "direct");
         assert_eq!(ipc.ok("set_proxy_override", json!({ "id": proxy_id, "overrideProfile": null }))["override_profile"], Value::Null);
         assert!(ipc.ok("get_proxy_logs", json!({ "id": proxy_id, "limit": 20 })).is_array());
+        assert_eq!(ipc.ok("get_proxy_logs", json!({ "id": proxy_id, "sinceSeq": u64::MAX })), json!([]));
         assert_eq!(ipc.ok("get_proxy_access_records", json!({ "id": proxy_id })), json!([]));
         ipc.ok("clear_proxy_logs", json!({ "id": proxy_id }));
         ipc.ok("restart_proxy", json!({ "id": proxy_id }));
@@ -1327,6 +1381,7 @@ mod tests {
         }
         let config = std::fs::read(dir.path().join("config.json")).unwrap();
         assert_clean("config.json", &String::from_utf8_lossy(&config), &forbidden);
+        ipc.write_fixtures("v2");
     }
 
     #[test]
@@ -1414,6 +1469,7 @@ mod tests {
         let config = std::fs::read(dir.path().join("config.json")).unwrap();
         assert_clean("config.json", &String::from_utf8_lossy(&config), &forbidden);
         assert_clean("export.toml", &std::fs::read_to_string(&out).unwrap(), &forbidden);
+        ipc.write_fixtures("u4");
     }
 
     #[test]
@@ -1435,5 +1491,34 @@ mod tests {
         let dir = TempDir::new();
         let ipc = Ipc::new(&dir);
         assert!(!ipc.window.state::<AppController>().vault_status().initialized);
+    }
+
+    /// `ui/src/lib/commands.ts`, `ipc_handler!`, and the IPC test lists name the same commands.
+    #[test]
+    fn ipc_command_map_matches_the_registered_commands() {
+        let registered: BTreeSet<&str> = include_str!("commands.rs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("$crate::commands::"))
+            .map(|name| name.trim_end_matches(','))
+            .collect();
+        let map = include_str!("../ui/src/lib/commands.ts");
+        let body = map
+            .split("export interface CommandResults {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("commands.ts declares CommandResults");
+        let mapped: BTreeSet<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().split_once(':'))
+            .map(|(key, _)| key)
+            .filter(|key| {
+                !key.is_empty()
+                    && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
+            .collect();
+        assert_eq!(mapped, registered, "commands.ts CommandResults keys must match ipc_handler!");
+        let tested: BTreeSet<&str> =
+            ALL_COMMANDS.iter().chain(V2_COMMANDS).chain(U4_COMMANDS).copied().collect();
+        assert_eq!(tested, registered, "every registered command needs an IPC test list entry");
     }
 }

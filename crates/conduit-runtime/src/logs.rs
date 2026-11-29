@@ -9,7 +9,6 @@ use std::task::{Context, Poll};
 use conduit_core::Timestamp;
 use serde::Serialize;
 use tokio::io::AsyncWrite;
-use tokio::sync::broadcast;
 
 /// Default number of lines kept per session.
 pub const DEFAULT_LOG_CAPACITY: usize = 2_000;
@@ -17,7 +16,6 @@ pub const DEFAULT_LOG_CAPACITY: usize = 2_000;
 /// Longest stored line, in bytes. The rest of a longer line is dropped.
 pub const MAX_LINE_BYTES: usize = 16 * 1024;
 
-const LIVE_CHANNEL_CAPACITY: usize = 256;
 const REDACTED: &str = "<redacted>";
 const TRUNCATED: &str = " …[truncated]";
 
@@ -46,20 +44,17 @@ struct Ring {
 pub struct LogRingBuffer {
     ring: Arc<Mutex<Ring>>,
     capacity: usize,
-    live: broadcast::Sender<LogLine>,
 }
 
 impl LogRingBuffer {
     pub fn new(capacity: usize) -> Self {
         let capacity = capacity.max(1);
-        let (live, _) = broadcast::channel(LIVE_CHANNEL_CAPACITY);
         Self {
             ring: Arc::new(Mutex::new(Ring {
                 lines: VecDeque::with_capacity(capacity.min(256)),
                 next_seq: 0,
             })),
             capacity,
-            live,
         }
     }
 
@@ -80,15 +75,21 @@ impl LogRingBuffer {
         if ring.lines.len() == self.capacity {
             ring.lines.pop_front();
         }
-        ring.lines.push_back(entry.clone());
-        // Sent under the lock so subscribers see lines in order.
-        let _ = self.live.send(entry);
+        ring.lines.push_back(entry);
     }
 
     /// The newest `limit` lines, oldest first. `None` returns every line.
     pub fn query(&self, limit: Option<usize>) -> Vec<LogLine> {
+        self.query_since(None, limit)
+    }
+
+    /// Lines with `seq` above `since` (every line when `None`), then the newest `limit` of
+    /// those, oldest first.
+    pub fn query_since(&self, since: Option<u64>, limit: Option<usize>) -> Vec<LogLine> {
         let ring = self.lock();
-        let skip = limit.map_or(0, |n| ring.lines.len().saturating_sub(n));
+        let start = since.map_or(0, |s| ring.lines.partition_point(|l| l.seq <= s));
+        let newer = ring.lines.len() - start;
+        let skip = start + limit.map_or(0, |n| newer.saturating_sub(n));
         ring.lines.iter().skip(skip).cloned().collect()
     }
 
@@ -102,11 +103,6 @@ impl LogRingBuffer {
 
     pub fn clear(&self) {
         self.lock().lines.clear();
-    }
-
-    /// Receives lines pushed after this call.
-    pub fn subscribe(&self) -> broadcast::Receiver<LogLine> {
-        self.live.subscribe()
     }
 
     /// A writer for `Logger::with_writer` and `AccessLogger::start_with_stdout`.
@@ -214,13 +210,15 @@ pub fn redact(line: &str) -> String {
     if line.contains("PRIVATE KEY") {
         return REDACTED.to_string();
     }
-    let lower = line.to_ascii_lowercase();
+    if !line.bytes().any(|b| b == b'=' || b == b':') {
+        return line.to_string();
+    }
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut copied = 0;
     let mut pos = 0;
     while pos < bytes.len() {
-        match match_secret(&lower, bytes, pos) {
+        match match_secret(bytes, pos) {
             Some((value_start, value_end)) => {
                 out.push_str(&line[copied..value_start]);
                 out.push_str(REDACTED);
@@ -235,16 +233,16 @@ pub fn redact(line: &str) -> String {
 }
 
 /// If a secret key starts at `pos`, returns the byte range of its value.
-fn match_secret(lower: &str, bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
+fn match_secret(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
     if pos > 0 && bytes[pos - 1].is_ascii_alphanumeric() {
         return None;
     }
-    let rest = lower.as_bytes().get(pos..)?;
+    let rest = bytes.get(pos..)?;
     let (key_len, to_line_end) = TOKEN_KEYS
         .iter()
         .map(|k| (k, false))
         .chain(LINE_KEYS.iter().map(|k| (k, true)))
-        .find(|(k, _)| rest.starts_with(k.as_bytes()))
+        .find(|(k, _)| rest.len() >= k.len() && rest[..k.len()].eq_ignore_ascii_case(k.as_bytes()))
         .map(|(k, whole)| (k.len(), whole))?;
 
     let mut i = pos + key_len;
@@ -328,12 +326,23 @@ mod tests {
         assert_eq!(ring.query(None)[0].seq, 3);
     }
 
-    #[tokio::test]
-    async fn logs_subscribe_receives_redacted_lines() {
+    #[test]
+    fn logs_push_redacts_before_storing() {
         let ring = LogRingBuffer::new(4);
-        let mut live = ring.subscribe();
         ring.push("password=hunter2");
-        assert_eq!(live.recv().await.unwrap().text, "password=<redacted>");
+        assert_eq!(ring.query(None)[0].text, "password=<redacted>");
+    }
+
+    #[test]
+    fn logs_query_since_returns_only_newer_lines() {
+        let ring = LogRingBuffer::new(10);
+        for text in ["a", "b", "c", "d", "e"] {
+            ring.push(text);
+        }
+        let texts = |lines: Vec<LogLine>| lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
+        assert_eq!(texts(ring.query_since(Some(1), None)), ["c", "d", "e"]);
+        assert_eq!(texts(ring.query_since(Some(1), Some(2))), ["d", "e"]);
+        assert!(ring.query_since(Some(99), None).is_empty());
     }
 
     #[test]

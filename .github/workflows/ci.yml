@@ -95,6 +95,21 @@ jobs:
       - name: Tests (unit, multi-hop loopback E2E, conduit-openssh)
         run: cargo test --workspace
 
+      - name: Set up Node for the IPC fixture check
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rusty-conduit-gui/src-tauri/ui/package-lock.json
+
+      - name: IPC responses match the TypeScript types
+        if: runner.os == 'Linux'
+        run: |
+          CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib commands::tests::every_
+          ls src-tauri/ui/src/lib/ipc-fixtures.core.generated.ts src-tauri/ui/src/lib/ipc-fixtures.v2.generated.ts src-tauri/ui/src/lib/ipc-fixtures.u4.generated.ts
+          cd src-tauri/ui && npm ci && npm run check
+
       - name: Secret-leak scan
         run: cargo test -p rusty-conduit-gui --test secret_leak_scan
 

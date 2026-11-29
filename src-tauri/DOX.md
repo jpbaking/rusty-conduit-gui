@@ -10,6 +10,7 @@ Owns everything under `src-tauri/` except `ui/`, which has its own DOX.md. Inher
 
 ## Local Contracts
 - `src/commands.rs` holds thin `#[tauri::command]` wrappers only; every IPC operation lives as a plain, window-free method on `AppController` (`src/controller.rs` and `src/controller/`).
+- A new command goes into `ipc_handler!`, one of the `*_COMMANDS` lists in its tests, and `ui/src/lib/commands.ts`; `ipc_command_map_matches_the_registered_commands` checks all three.
 - Secrets only flow inward: commands accept `SecretInput` and never return secret values. Every command is `async`.
 - The controller owns `config.json`, `known_hosts.json`, `vault.bin`, and the runtime managers.
 - `ui/dist` is tracked and read at compile time by `tauri::generate_context!()` (`frontendDist` in `tauri.conf.json`). After changing the frontend, rebuild it (`cd ui && npm run build`) and commit `ui/dist`.

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use russh::client::Msg;
 use russh::Channel;
@@ -158,6 +159,12 @@ async fn cancel_all(chain: &SshChain, allowlist: &ForwardAllowlist, bound: &[(St
     }
 }
 
+/// Most relays one forward runs at once. Past it, new channels wait in the inbound queue, and
+/// the handler refuses them once that is full.
+const MAX_RELAYS: usize = 1024;
+/// Longest a relay waits to reach its local target.
+const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Aborting this task drops the `JoinSet`, which aborts every per-connection relay.
 async fn relay_inbound(
     mut receiver: mpsc::Receiver<InboundForward>,
@@ -166,7 +173,7 @@ async fn relay_inbound(
     let mut relays = JoinSet::new();
     loop {
         tokio::select! {
-            inbound = receiver.recv() => {
+            inbound = receiver.recv(), if relays.len() < MAX_RELAYS => {
                 let Some(inbound) = inbound else { break };
                 let route = (inbound.connected_address.clone(), inbound.connected_port);
                 // An unrouted channel is dropped, which closes it.
@@ -181,7 +188,8 @@ async fn relay_inbound(
 }
 
 async fn relay_one(channel: Channel<Msg>, host: String, port: u16) {
-    let Ok(mut upstream) = TcpStream::connect((host.as_str(), port)).await else {
+    let connect = TcpStream::connect((host.as_str(), port));
+    let Ok(Ok(mut upstream)) = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, connect).await else {
         return;
     };
     let _ = upstream.set_nodelay(true);

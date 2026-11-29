@@ -94,6 +94,9 @@ impl LocalForwards {
     }
 }
 
+/// Most relays one forward runs at once. Past it, new connections wait in the kernel backlog.
+const MAX_RELAYS: usize = 1024;
+
 /// Accepts connections until cancelled. Dropping the task set aborts every relay.
 async fn accept_loop(
     listener: TcpListener,
@@ -107,7 +110,7 @@ async fn accept_loop(
     loop {
         tokio::select! {
             () = token.cancelled() => break,
-            accepted = listener.accept() => {
+            accepted = listener.accept(), if relays.len() < MAX_RELAYS => {
                 let Ok((client, _)) = accepted else { continue };
                 relays.spawn(relay(client, host.clone(), port, Arc::clone(&dialer), logger.clone()));
             }

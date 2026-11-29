@@ -348,8 +348,13 @@ impl AppController {
         Ok(self.tunnels().restart(id).await?)
     }
 
-    pub fn get_tunnel_logs(&self, id: TunnelId, limit: Option<usize>) -> Result<Vec<LogLine>, AppError> {
-        Ok(self.tunnels().logs(id)?.query(limit))
+    pub fn get_tunnel_logs(
+        &self,
+        id: TunnelId,
+        limit: Option<usize>,
+        since_seq: Option<u64>,
+    ) -> Result<Vec<LogLine>, AppError> {
+        Ok(self.tunnels().logs(id)?.query_since(since_seq, limit))
     }
 
     pub fn clear_tunnel_logs(&self, id: TunnelId) -> Result<(), AppError> {
@@ -584,9 +589,9 @@ pub(crate) mod tests {
         c.restart_tunnel(t.id).await.unwrap();
         c.stop_tunnel(t.id).await.unwrap();
         assert_eq!(c.tunnels().snapshot(t.id).unwrap().state, SessionState::Stopped);
-        assert!(c.get_tunnel_logs(t.id, Some(10)).is_ok());
+        assert!(c.get_tunnel_logs(t.id, Some(10), None).is_ok());
         c.clear_tunnel_logs(t.id).unwrap();
-        assert!(c.get_tunnel_logs(t.id, None).unwrap().is_empty());
+        assert!(c.get_tunnel_logs(t.id, None, None).unwrap().is_empty());
         assert!(matches!(c.approve_tunnel_host_key(t.id, "SHA256:x"), Err(AppError::Tunnel(_))));
         assert!(matches!(c.reject_tunnel_host_key(t.id), Err(AppError::Tunnel(_))));
         let unknown = TunnelId::new();

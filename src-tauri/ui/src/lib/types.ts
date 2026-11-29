@@ -359,6 +359,15 @@ export interface StateSummary {
   key_count: number;
 }
 
+/** Live state for the Manage Window's poll. Holds no saved profiles. */
+export interface RuntimeSnapshots {
+  /** Changes after every config save and vault state change; reload the lists when it does. */
+  config_revision: number;
+  vault: VaultStatus;
+  proxies: ProxySnapshot[];
+  tunnels: TunnelSnapshot[];
+}
+
 export interface LogLine {
   seq: number;
   timestamp: Timestamp;
@@ -811,6 +820,8 @@ export interface ProxySaveResult {
 
 /** A structured access record for the log drawer. `upstream` is always redacted. */
 export interface AccessRecordView {
+  /** Increases by one per record; never reused, even after a clear. */
+  seq: number;
   kind: "http" | "socks";
   /** Unix time in milliseconds. */
   ts_ms: number;

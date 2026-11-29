@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { api, errorMessage } from "../api";
   import {
+    appendBounded,
     formatBytes,
     formatDateTime,
     logLevel,
@@ -16,6 +17,8 @@
   const ROW_HEIGHT = 20;
   const OVERSCAN = 10;
   const POLL_MS = 1_000;
+  /** The runtime keeps this many lines and records per target, so the view keeps as many. */
+  const MAX_ROWS = 2_000;
   const LOG_HEIGHT_KEY = "rcg.logDrawerHeight";
   const MIN_LOG_HEIGHT = 140;
   // Hidden until inline log row actions are reworked (see docs/TODO.md).
@@ -47,6 +50,9 @@
   let drawerDrag = $state<{ startY: number; startHeight: number } | null>(null);
   /** Bumped on clear and target change, so a response already in flight is ignored. */
   let generation = 0;
+  /** `seq` of the newest line and record held, so each poll fetches only newer ones. */
+  let lineCursor: number | null = null;
+  let recordCursor: number | null = null;
 
   function readStoredHeight(): number | null {
     try {
@@ -145,9 +151,9 @@
       level: logLevel(line.text),
       line: { ...line, text: stripLeadingTimestamp(line.text) },
     }));
-    const access: Row[] = records.map((record, index) => ({
+    const access: Row[] = records.map((record) => ({
       type: "access",
-      key: `a${record.ts_ms}:${index}`,
+      key: `a${record.seq}`,
       time: record.ts_ms / 1000,
       level: accessLevel(record),
       record,
@@ -185,6 +191,8 @@
       generation += 1;
       lines = [];
       records = [];
+      lineCursor = null;
+      recordCursor = null;
       error = null;
       autoscroll = true;
       profileFilter = "";
@@ -204,19 +212,27 @@
     const load = async () => {
       const startedAt = generation;
       try {
-        let nextLines: LogLine[];
-        let nextRecords: AccessRecordView[] = [];
+        let newLines: LogLine[];
+        let newRecords: AccessRecordView[] = [];
         if (current.kind === "proxy") {
-          [nextLines, nextRecords] = await Promise.all([
-            api.getProxyLogs(current.id),
-            api.getProxyAccessRecords(current.id),
+          [newLines, newRecords] = await Promise.all([
+            api.getProxyLogs(current.id, null, lineCursor),
+            api.getProxyAccessRecords(current.id, null, recordCursor),
           ]);
         } else {
-          nextLines = await api.getTunnelLogs(current.id);
+          newLines = await api.getTunnelLogs(current.id, null, lineCursor);
         }
         if (cancelled || startedAt !== generation) return;
-        lines = nextLines;
-        records = nextRecords;
+        const lastLine = newLines[newLines.length - 1];
+        if (lastLine) {
+          lines = appendBounded(lines, newLines, MAX_ROWS);
+          lineCursor = lastLine.seq;
+        }
+        const lastRecord = newRecords[newRecords.length - 1];
+        if (lastRecord) {
+          records = appendBounded(records, newRecords, MAX_ROWS);
+          recordCursor = lastRecord.seq;
+        }
         error = null;
       } catch (e) {
         if (!cancelled) error = errorMessage(e);
@@ -257,6 +273,8 @@
       generation += 1;
       lines = [];
       records = [];
+      lineCursor = null;
+      recordCursor = null;
       scrollTop = 0;
     } catch (e) {
       error = errorMessage(e);

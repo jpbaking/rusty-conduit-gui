@@ -165,3 +165,10 @@ export function caExpiry(notAfter: number, nowSeconds = Date.now() / 1000): CaEx
   }
   return { tone: "ok", label: `Expires ${formatDate(notAfter)}` };
 }
+
+/** `current` followed by `incoming`, keeping the newest `max` items. Returns `current` itself when `incoming` is empty. */
+export function appendBounded<T>(current: T[], incoming: T[], max: number): T[] {
+  if (incoming.length === 0) return current;
+  const merged = current.concat(incoming);
+  return merged.length > max ? merged.slice(merged.length - max) : merged;
+}
