@@ -6,7 +6,7 @@
 - Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0002
+- Last completed phase: phase-0003
 
 ## Execution
 - Execution mode: delegated
@@ -26,13 +26,13 @@
 ## Phases
 - [done] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
 - [done] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
-- [ongoing] phase-0003 — Run and fix on Windows
+- [done] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0003 ongoing on the Windows host
-- Next role: executor
-- Next action: finish phase-0003 sub-tasks 1–4 and close the phase (executors never push)
-- Last verified evidence: PR #1 CI green on Linux, macOS, and Windows after fix-up d8548c1, including the Windows DACL and Job Object kill tests (2026-11-30)
+- Current position: phase-0003 done on the Windows host; all phases done
+- Next role: planner
+- Next action: the user pushes this branch's commits back; the planner reviews phase-0003's Evidence and runs Full verification for review and acceptance
+- Last verified evidence: on the Windows host, `conduit-openssh` clippy and tests passed, the Job Object kill test passed 5 times, and the pipe, runtime dir and file DACLs read back owner-only for the `whoami /user` SID, with no code changes (2026-11-30)
 - Blockers: none
 
 ## Review
@@ -53,3 +53,4 @@
 - closed phase-0002 again after the fix-up; PR #1 CI green on all platforms
 - re-delegated phase-0003 to the Windows-host executor
 - began phase-0003 (executor, Windows host)
+- closed phase-0003 (every Verify command passed on Windows; no fix-up needed)
