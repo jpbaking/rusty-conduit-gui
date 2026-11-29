@@ -1,48 +1,46 @@
-# GOAL — Adopt rusty-conduit-engine v0.8.0
+# GOAL — GUI: ssh parent-death guard on macOS and owner-only Windows pipes and runtime directories (F-01, F-02)
 
 ## Goal
-- Goal ID: 20261129-adopt-engine-v0-8-0
-- Outcome: rusty-conduit-gui builds on rusty-conduit-engine `v0.8.0` (tag), adopting the engine `ReverseProxy` behind `crates/conduit-runtime/src/reverse.rs`, default-then-assign construction of the now `#[non_exhaustive]` engine option structs, and the one-argument `EngineHandlers::with_mitm`, with no user-visible change.
-- Done when: the Full verification command exits 0; `Cargo.toml` pins `tag = "v0.8.0"` and no file names `v0.7.0` as the engine tag; every phase `## Verify` passes.
-- Goal status: completed
+- Goal ID: 20261130-gui-orphan-guard-and-pipe-acls
+- Outcome: In `conduit-openssh`, the main `ssh` child dies with the GUI on macOS (as it already does on Linux and Windows, now proven by tests), and on Windows the per-Tunnel agent pipe and runtime directory grant access only to the current user.
+- Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
+- Goal status: approved
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0002
+- Last completed phase: none
 
 ## Execution
 - Execution mode: delegated
-- Planner tier: Claude Code (Fable 5)
-- Executor tier: opencode Ornith apex (`remote-lm/ornith-1.5-35b-a3b-apex-mtp`) via the herdr-subagent skill
-- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_ && (cd src-tauri/ui && npm run check && npm test && npm run build) && git diff --exit-code -- src-tauri/ui/dist
+- Planner tier: Claude Fable 5 on the macOS development machine (plans, writes phases 1–2, reviews, accepts)
+- Executor tier: an agent on the user's Windows host (runs phase-0003 only)
+- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo clippy -p conduit-openssh --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_ && (cd src-tauri/ui && npm run check && npm test && npm run build) && git diff --exit-code -- src-tauri/ui/dist
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261129-adopt-engine-v0-8-0
-- Baseline commit: 171db3c0e398786f0965243167b6ca47ff48e193
-- Starting upstream at start: origin/main@171db3c0e398786f0965243167b6ca47ff48e193
+- Work branch: goal/20261130-gui-orphan-guard-and-pipe-acls
+- Baseline commit: 51dd1f012e562da5c62817fd45b58495072c06ee
+- Starting upstream at start: origin/main@51dd1f012e562da5c62817fd45b58495072c06ee
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — Adopt engine v0.8.0
-- [done] phase-0002 — Help-output and workspace consistency check
+- [todo] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
+- [todo] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
+- [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: completed
+- Current position: approved; goal branch created
 - Next role: planner
-- Next action: none
-- Last verified evidence: Gate D Full verification exit 0 (663 Rust + 103 UI tests passed); workspace check OK
+- Next action: begin phase-0001
+- Last verified evidence: none
 - Blockers: none
 
 ## Review
-- Reviewed by: planner, Claude Code (Fable 5), 2026-11-29
-- Verification result: pass — Full verification exit 0 (663 Rust + 103 UI tests passed, 0 failed); help outputs byte-identical to main (CLIs) / About view names v0.8.0 (GUI); scripts/check-workspace.py OK
-- Diff reviewed: baseline..HEAD read in full: the saved consumer patch exactly (git apply -R --check), engine pin(s), engine-only Cargo.lock entry, the doc edits named in phase-0001 (GUI: plus the rebuilt src-tauri/ui/dist); all within phase-0001 Scope: In
-- Findings: none open (plan defects found and fixed during execution: the Verify grep matched the ledger itself; a lock-edge re-resolution in rusty-conduit-switch was restored)
+- Reviewed by: none
+- Verification result: none
+- Diff reviewed: none
+- Findings: none
 
 ## Log
-- created ledger with 2 phases from the engine goal's consumer patch (/tmp/rce-v080-consumer-patches/rusty-conduit-gui.patch); plan approved by the user 2026-11-29 ("start the consumer goals: yes please" after the engine v0.8.0 release)
-- planner fixed the phase-0001 Verify grep to exclude .goal-ledger and added the lock-edge guidance (both found by the CLI goals); execution started; phase-0001 delegated to opencode Ornith (herdr sub-adopt)
-- phase-0001 executor: all 7 sub-tasks done; every `## Verify` command exits 0 (clippy, test, crypto/release checks, tauri tray check, ipc fixtures, npm check/test/build, no v0.7.0 engine tag, tag v0.8.0 count==1); Cargo.lock refreshed to engine v0.8.0 with re-pointed windows-sys edges restored; phase set done, GOAL.md updated (Last completed phase: phase-0001)
-- Gate D passed (planner); goal awaiting user acceptance
-- 2026-11-29 user accepted the result and chose a squash merge into main and a push; ledger completed
+- created ledger with 3 phases. Survey: Windows already guards both `ssh` processes with per-child Job Objects (`orphan::JobGuard`) and macOS guards only the hop-proxy's inner `ssh` (`watch_parent` in `conduit-worker`); the main `ssh` is unguarded on macOS. `docs/OPTIMIZATION.md` in the workspace described this wrongly and is corrected after this goal
+- 2026-11-30: user approved the plan, the goal branch, and pushing plus a draft PR after phase-0002 (Gates A–C)
