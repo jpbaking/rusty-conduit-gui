@@ -6,7 +6,7 @@
 - Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: none
+- Last completed phase: phase-0001
 
 ## Execution
 - Execution mode: delegated
@@ -24,15 +24,15 @@
 - Work upstream at start: none
 
 ## Phases
-- [ongoing] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
+- [done] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
 - [todo] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0001 ongoing
+- Current position: phase-0001 done
 - Next role: planner
-- Next action: continue phase-0001 sub-task 1
-- Last verified evidence: none
+- Next action: begin phase-0002
+- Last verified evidence: phase-0001 Verify passed on macOS and the orphan tests in the Linux container (2026-11-30)
 - Blockers: none
 
 ## Review
@@ -45,3 +45,4 @@
 - created ledger with 3 phases. Survey: Windows already guards both `ssh` processes with per-child Job Objects (`orphan::JobGuard`) and macOS guards only the hop-proxy's inner `ssh` (`watch_parent` in `conduit-worker`); the main `ssh` is unguarded on macOS. `docs/OPTIMIZATION.md` in the workspace described this wrongly and is corrected after this goal
 - 2026-11-30: user approved the plan, the goal branch, and pushing plus a draft PR after phase-0002 (Gates A–C)
 - began phase-0001 (planner)
+- closed phase-0001 (macOS watchdog for the main ssh; kill test passes on macOS and Linux, fails without the guard)
