@@ -1,6 +1,6 @@
 # phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 
-- Status: done
+- Status: ongoing
 - Owner: planner
 - Depends on: phase-0001
 - Goal: On Windows, the agent pipe and runtime directory are created with a protected, current-user-only DACL, and the existing `JobGuard` gets a kill-the-parent test; all of it compiles for Windows from macOS.
@@ -26,6 +26,7 @@
 4. [done] Add Windows tests whose names contain `dacl` and which each print `SDDL <string>` before asserting: the runtime directory and its marker file read back (`GetNamedSecurityInfoW` + `ConvertSecurityDescriptorToStringSecurityDescriptorW`) as a protected DACL with exactly one ACE, for the current user's SID; the agent pipe, opened as a client from the test, reads back the same way (`GetSecurityInfo`); and the `JobGuard` kill-the-parent test in `orphan.rs` — done when: Windows clippy with `--all-targets` passes.
 5. [done] Update `crates/conduit-openssh/DOX.md` (Local Contracts: Windows pipes and runtime directories are owner-only via `src/win_acl.rs`; Feature Map file lists) — done when: the doc names `win_acl.rs`.
 
+6. [todo] Fix-up from PR #1 Windows CI: the DACL tests compare the ACE trustee as text, but Windows prints well-known accounts as SDDL aliases (the runner is the built-in Administrator, shown as `LA`); resolve the trustee to its canonical SID (`ConvertStringSidToSidW` + `ConvertSidToStringSidW`) before comparing, and print it — done when: Windows clippy passes and the PR's Windows CI job passes.
 ## Verify
 ```sh
 cargo clippy -p conduit-openssh --all-targets --locked -- -D warnings
@@ -48,6 +49,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - formatting: no cargo fmt; `rustfmt --check` on the touched files showed differences only in new lines, applied by hand; `src/lib.rs` keeps a pre-existing import-order difference that predates this goal
 - planner amended phase-0003 sub-task 4: only the directory and pipe DACLs are protected; inherited file DACLs are not
 - phase done
+- reopened by the planner before phase-0003 started: PR #1 Windows CI printed `D:P(A;;FA;;;LA)` and `D:P(A;OICI;FA;;;LA)` (correct DACLs) but both DACL tests failed on the textual SID comparison
 
 ## Evidence
 - `git diff Cargo.lock` → one line: `"windows-sys 0.61.2"` added to the conduit-openssh dependencies
