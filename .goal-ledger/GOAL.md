@@ -29,9 +29,9 @@
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0002 done
-- Next role: planner
-- Next action: push the goal branch, open a draft PR, and delegate phase-0003
+- Current position: phase-0003 delegated
+- Next role: executor
+- Next action: execute phase-0003 on the Windows host (the planner pushes this branch, the Windows agent runs it, the user pushes its commits back; executors never push)
 - Last verified evidence: Full verification (GUI gate plus Windows clippy) passed on macOS (2026-11-30)
 - Blockers: none
 
@@ -48,3 +48,4 @@
 - closed phase-0001 (macOS watchdog for the main ssh; kill test passes on macOS and Linux, fails without the guard)
 - began phase-0002 (planner)
 - closed phase-0002 (owner-only Windows DACLs and the Job Object kill test; compile-checked for x86_64-pc-windows-gnu)
+- delegated phase-0003 to a Windows-host executor
