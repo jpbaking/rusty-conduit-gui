@@ -26,12 +26,12 @@
 ## Phases
 - [done] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
 - [done] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
-- [todo] phase-0003 — Run and fix on Windows
+- [ongoing] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0003 delegated
+- Current position: phase-0003 ongoing on the Windows host
 - Next role: executor
-- Next action: execute phase-0003 on the Windows host (the branch is pushed; the Windows agent runs it; the user pushes its commits back; executors never push)
+- Next action: finish phase-0003 sub-tasks 1–4 and close the phase (executors never push)
 - Last verified evidence: PR #1 CI green on Linux, macOS, and Windows after fix-up d8548c1, including the Windows DACL and Job Object kill tests (2026-11-30)
 - Blockers: none
 
@@ -52,3 +52,4 @@
 - phase-0003 taken back before it started; phase-0002 reopened: Windows CI showed correct DACLs, but the tests compared SIDs as text and the runner account prints as the alias `LA`
 - closed phase-0002 again after the fix-up; PR #1 CI green on all platforms
 - re-delegated phase-0003 to the Windows-host executor
+- began phase-0003 (executor, Windows host)

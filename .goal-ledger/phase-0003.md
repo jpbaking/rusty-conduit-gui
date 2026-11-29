@@ -1,6 +1,6 @@
 # phase-0003 — Run and fix on Windows
 
-- Status: todo
+- Status: ongoing
 - Owner: executor
 - Depends on: phase-0002
 - Goal: Prove on a real Windows host that `conduit-openssh` passes its tests, that killing a parent kills its Job-guarded child, and that the agent pipe and runtime directory are owner-only.
@@ -35,7 +35,7 @@ cargo test -p conduit-openssh --locked
 - The `JobGuard` kill test fails with the child still running → stop, set Status: needs-human — reason: the output and `tasklist` result.
 
 ## Log
-- (append-only, one line per event)
+- began phase (executor, Windows host, PowerShell + Git Bash, no WSL); the goal-ledger-execute skill is not installed here, so this phase file is followed by hand
 
 ## Evidence
 - (append-only: command → observed result)
