@@ -1,6 +1,6 @@
 # phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 
-- Status: todo
+- Status: ongoing
 - Owner: planner
 - Depends on: phase-0001
 - Goal: On Windows, the agent pipe and runtime directory are created with a protected, current-user-only DACL, and the existing `JobGuard` gets a kill-the-parent test; all of it compiles for Windows from macOS.
@@ -40,7 +40,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - tokio's `create_with_security_attributes_raw` is unavailable in the locked tokio → stop, set Status: needs-human — reason: the tokio version.
 
 ## Log
-- (append-only, one line per event)
+- began phase (planner)
 
 ## Evidence
 - (append-only: command → observed result)

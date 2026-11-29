@@ -25,13 +25,13 @@
 
 ## Phases
 - [done] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
-- [todo] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
+- [ongoing] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0001 done
+- Current position: phase-0002 ongoing
 - Next role: planner
-- Next action: begin phase-0002
+- Next action: continue phase-0002 sub-task 1
 - Last verified evidence: phase-0001 Verify passed on macOS and the orphan tests in the Linux container (2026-11-30)
 - Blockers: none
 
@@ -46,3 +46,4 @@
 - 2026-11-30: user approved the plan, the goal branch, and pushing plus a draft PR after phase-0002 (Gates A–C)
 - began phase-0001 (planner)
 - closed phase-0001 (macOS watchdog for the main ssh; kill test passes on macOS and Linux, fails without the guard)
+- began phase-0002 (planner)
