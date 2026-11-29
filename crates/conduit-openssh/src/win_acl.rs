@@ -160,8 +160,8 @@ unsafe fn from_wide_ptr(text: *const u16) -> String {
 pub(crate) mod testing {
     use super::*;
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-        GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSidToSidW,
+        GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
     };
     use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 
@@ -232,19 +232,45 @@ pub(crate) mod testing {
         }
     }
 
+    /// The `S-1-…` form of an SDDL trustee, which may be an alias such as `LA` for the
+    /// built-in Administrator.
+    fn canonical_sid(trustee: &str) -> io::Result<String> {
+        let text = wide(OsStr::new(trustee));
+        let mut sid = ptr::null_mut();
+        // SAFETY: `text` is NUL-terminated; on success `sid` is `LocalAlloc`ed and freed below.
+        unsafe {
+            if ConvertStringSidToSidW(text.as_ptr(), &mut sid) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut out = ptr::null_mut();
+            let result = if ConvertSidToStringSidW(sid, &mut out) == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                let value = from_wide_ptr(out);
+                LocalFree(out.cast());
+                Ok(value)
+            };
+            LocalFree(sid);
+            result
+        }
+    }
+
     /// Prints the SDDL for the phase evidence, then checks it has exactly one ACE, for `sid`,
     /// and, when `protected`, that it inherits nothing.
     pub(crate) fn assert_owner_only(label: &str, sddl: &str, sid: &str, protected: bool) {
-        println!("SDDL {label}: {sddl}");
+        let trustee = sddl
+            .rsplit_once(';')
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .unwrap_or_default();
+        let trustee_sid = canonical_sid(trustee)
+            .unwrap_or_else(|error| panic!("{label}: bad trustee {trustee:?}: {error}"));
+        println!("SDDL {label}: {sddl} (trustee {trustee_sid})");
         assert_eq!(
             sddl.matches('(').count(),
             1,
             "{label}: expected one ACE in {sddl}"
         );
-        assert!(
-            sddl.contains(&format!(";{sid})")),
-            "{label}: ACE is not for {sid}: {sddl}"
-        );
+        assert_eq!(trustee_sid, sid, "{label}: ACE is not for the current user");
         assert!(
             sddl.contains("(A;"),
             "{label}: the ACE does not allow access: {sddl}"
