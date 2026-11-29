@@ -16,8 +16,8 @@ members = [
 
 # Shared workspace dependencies so every crate pins identical versions.
 [workspace.dependencies]
-# Library-first proxy engine (U1), pinned by commit until the engine's v0.7.0 tag.
-rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", rev = "71d62a7bc14ef1bc7de8d58282e6f7c29efc7192", features = ["import"] }
+# Library-first proxy engine (U1), pinned to the engine's v0.7.0 tag.
+rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", tag = "v0.7.0", features = ["import"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

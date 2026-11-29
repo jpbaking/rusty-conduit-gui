@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  # Cargo.toml pulls rusty-conduit-engine by commit (rev 71d62a7); fetching it with the
+  # Cargo.toml pulls rusty-conduit-engine by tag (v0.7.0); fetching it with the
   # git CLI is more reliable on CI runners than Cargo's built-in git client.
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   TAURI_CLI_VERSION: 2.12.6

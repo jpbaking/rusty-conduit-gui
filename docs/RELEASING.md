@@ -48,13 +48,13 @@ python3 scripts/release-version.py --ref-type tag --ref-name v0.2.0-beta.6
 
 ## 2. Engine dependency
 
-The workspace `Cargo.toml` pulls the shared engine, `rusty-conduit-engine`, from a pinned commit (until the engine's `v0.7.0` tag, then from that tag):
+The workspace `Cargo.toml` pulls the shared engine, `rusty-conduit-engine`, from a pinned tag:
 
 ```toml
-rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", rev = "71d62a7bc14ef1bc7de8d58282e6f7c29efc7192", features = ["import"] }
+rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", tag = "v0.7.0", features = ["import"] }
 ```
 
-No sibling checkout is needed, locally or in CI. Cargo fetches that commit on the first build, and `Cargo.lock` records the exact commit.
+No sibling checkout is needed, locally or in CI. Cargo fetches that tag on the first build, and `Cargo.lock` records the exact commit.
 
 - **To move to a new engine release,** change the `rev` (or `tag`), run `cargo update -p rusty-conduit-engine`, and commit both `Cargo.toml` and `Cargo.lock`.
 - **Release builds always pin a tag or an exact commit,** never a branch, so rebuilding the same app tag later produces the same code.
