@@ -4,7 +4,7 @@
 - Goal ID: 20261130-gui-orphan-guard-and-pipe-acls
 - Outcome: In `conduit-openssh`, the main `ssh` child dies with the GUI on macOS (as it already does on Linux and Windows, now proven by tests), and on Windows the per-Tunnel agent pipe and runtime directory grant access only to the current user.
 - Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
-- Goal status: awaiting-acceptance
+- Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: phase-0003
 
@@ -29,9 +29,9 @@
 - [done] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: Gate D passed; awaiting user acceptance
+- Current position: completed
 - Next role: planner
-- Next action: user accepts; then complete the ledger. The branch is pushed (PR #1), so integrate with a squash merge rather than rewriting the branch
+- Next action: none
 - Last verified evidence: on the Windows host, `conduit-openssh` clippy and tests passed, the Job Object kill test passed 5 times, and the pipe, runtime dir and file DACLs read back owner-only for the `whoami /user` SID, with no code changes (2026-11-30)
 - Blockers: none
 
@@ -55,3 +55,4 @@
 - began phase-0003 (executor, Windows host)
 - closed phase-0003 (every Verify command passed on Windows; no fix-up needed)
 - planner fetched phase-0003 (0bf7ac4, 4072bde), checked its Evidence, ran Gate D: passed; awaiting acceptance
+- 2026-11-30: user accepted; the branch was published for handoff (PR #1), so it is kept as is and integrated with a squash merge into main
