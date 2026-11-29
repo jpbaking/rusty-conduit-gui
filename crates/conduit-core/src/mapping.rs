@@ -185,33 +185,37 @@ pub fn to_engine_config(profile: &SessionProfile) -> Result<EngineConfig, Mappin
     });
 
     let defaults = MitmOptions::default();
-    let mitm_options = MitmOptions {
+    let mitm_options = {
+        let mut mitm_options = MitmOptions::default();
         // The runtime loads the CA in memory from the vault; no passphrase is ever needed.
-        ca: None,
-        passphrase: None,
-        passphrase_file: None,
-        cert_ttl: profile.mitm.as_ref().map_or(defaults.cert_ttl, |m| m.cert_ttl),
-        cert_cache_max: profile
+        mitm_options.ca = None;
+        mitm_options.passphrase = None;
+        mitm_options.passphrase_file = None;
+        mitm_options.cert_ttl = profile.mitm.as_ref().map_or(defaults.cert_ttl, |m| m.cert_ttl);
+        mitm_options.cert_cache_max = profile
             .mitm
             .as_ref()
-            .map_or(defaults.cert_cache_max, |m| m.cert_cache_max_entries),
-        upstream_tls: match &profile.mitm {
+            .map_or(defaults.cert_cache_max, |m| m.cert_cache_max_entries);
+        mitm_options.upstream_tls = match &profile.mitm {
             Some(m) => mitm_upstream_tls(m)?,
             None => UpstreamTlsVerification::Strict,
-        },
-        bypass_hosts: match &profile.mitm {
+        };
+        mitm_options.bypass_hosts = match &profile.mitm {
             Some(m) => mitm_bypass_hosts(m)?,
             None => Vec::new(),
-        },
+        };
+        mitm_options
     };
 
     Ok(EngineConfig {
-        forward_server: ServerOptions {
-            bind: profile.forward.bind,
-            http_port,
-            socks_port,
-            max_connections: profile.forward.max_connections,
-            keepalive,
+        forward_server: {
+            let mut server_options = ServerOptions::default();
+            server_options.bind = profile.forward.bind;
+            server_options.http_port = http_port;
+            server_options.socks_port = socks_port;
+            server_options.max_connections = profile.forward.max_connections;
+            server_options.keepalive = keepalive;
+            server_options
         },
         forward_enabled: http_port != 0 || socks_port != 0,
         forward_filter,

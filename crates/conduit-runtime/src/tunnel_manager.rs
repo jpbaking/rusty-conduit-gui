@@ -58,7 +58,7 @@ use crate::forward_dialer::TunnelForwardDialer;
 use crate::logs::LogRingBuffer;
 use crate::config::ManagerConfig;
 use crate::port_forward::{self, LocalForwards, SharedForwards};
-use crate::reverse::{ReverseForward, ReverseProxy};
+use crate::reverse::{to_remote_forward, ReverseForward, ReverseProxy};
 use crate::supervisor::{
     access_log_config, classify, classify_openssh, classify_reverse, describe, halt_state,
     needs_secrets, probe_store, remote_listener_info, resolve_hops, supervise, supervisor_hops,
@@ -387,17 +387,19 @@ fn tunnel_forward_routing(
         TUNNEL_PROFILE.to_string(),
         ProfileConfig::of_kind(ProfileType::External),
     )]);
-    let input = RoutingInput {
-        profiles,
-        routing: RoutingConfig {
+    let input = {
+        let mut routing_input = RoutingInput::default();
+        routing_input.profiles = profiles;
+        routing_input.routing = RoutingConfig {
             default: OneOrMany::One(TUNNEL_PROFILE.to_string()),
             ..RoutingConfig::default()
-        },
-        filter: cfg.forward_filter.clone(),
-        mitm_enabled: cfg.mitm_enabled,
-        listeners: Vec::new(),
-        keepalive: cfg.keepalive,
-        connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+        };
+        routing_input.filter = cfg.forward_filter.clone();
+        routing_input.mitm_enabled = cfg.mitm_enabled;
+        routing_input.listeners = Vec::new();
+        routing_input.keepalive = cfg.keepalive;
+        routing_input.connect_timeout = DEFAULT_CONNECT_TIMEOUT;
+        routing_input
     };
     RoutingState::from_input(
         &input,
@@ -591,7 +593,7 @@ impl TunnelStack {
         let mut handlers =
             EngineHandlers::from_routing(Arc::clone(&self.routing), access, self.logger.clone());
         if let Some(m) = &self.mitm {
-            handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()), false);
+            handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()));
         }
         if self.cfg.socks_block_web {
             handlers = handlers.with_socks_block_web();
@@ -723,7 +725,7 @@ impl Link for RusshTunnelLink {
                     reverse
                         .forwards()
                         .iter()
-                        .map(ReverseForward::to_remote_forward)
+                        .map(to_remote_forward)
                         .collect()
                 })
                 .unwrap_or_default();

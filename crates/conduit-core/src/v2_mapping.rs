@@ -69,36 +69,40 @@ pub fn tunnel_to_engine_config(tunnel: &Tunnel) -> Result<EngineConfig, MappingE
     let (reverse_http_port, reverse_socks_port) = reverse.effective_ports();
     let mitm_enabled = forward.enabled && tunnel.mitm.is_some();
     let defaults = MitmOptions::default();
-    let mitm_options = MitmOptions {
-        ca: None,
-        passphrase: None,
-        passphrase_file: None,
-        cert_ttl: if mitm_enabled {
+    let mitm_options = {
+        let mut mitm_options = MitmOptions::default();
+        mitm_options.ca = None;
+        mitm_options.passphrase = None;
+        mitm_options.passphrase_file = None;
+        mitm_options.cert_ttl = if mitm_enabled {
             tunnel.mitm.as_ref().map_or(defaults.cert_ttl, |m| m.cert_ttl)
         } else {
             defaults.cert_ttl
-        },
-        cert_cache_max: if mitm_enabled {
+        };
+        mitm_options.cert_cache_max = if mitm_enabled {
             tunnel.mitm.as_ref().map_or(defaults.cert_cache_max, |m| m.cert_cache_max_entries)
         } else {
             defaults.cert_cache_max
-        },
-        upstream_tls: match &tunnel.mitm {
+        };
+        mitm_options.upstream_tls = match &tunnel.mitm {
             Some(m) if mitm_enabled => mitm_upstream_tls(m)?,
             _ => UpstreamTlsVerification::Strict,
-        },
-        bypass_hosts: match &tunnel.mitm {
+        };
+        mitm_options.bypass_hosts = match &tunnel.mitm {
             Some(m) if mitm_enabled => mitm_bypass_hosts(m)?,
             _ => Vec::new(),
-        },
+        };
+        mitm_options
     };
     Ok(EngineConfig {
-        forward_server: ServerOptions {
-            bind: forward.bind,
-            http_port,
-            socks_port,
-            max_connections: forward.max_connections,
-            keepalive,
+        forward_server: {
+            let mut server_options = ServerOptions::default();
+            server_options.bind = forward.bind;
+            server_options.http_port = http_port;
+            server_options.socks_port = socks_port;
+            server_options.max_connections = forward.max_connections;
+            server_options.keepalive = keepalive;
+            server_options
         },
         forward_enabled: http_port != 0 || socks_port != 0,
         forward_filter,
@@ -135,12 +139,14 @@ fn proxy_keepalive(proxy: &Proxy) -> Option<KeepaliveSettings> {
 /// Map a Proxy's listeners and network keepalive into engine [`ServerOptions`].
 pub fn proxy_server_options(proxy: &Proxy) -> ServerOptions {
     let l = &proxy.listeners;
-    ServerOptions {
-        bind: l.bind,
-        http_port: l.http_port,
-        socks_port: l.socks_port,
-        max_connections: l.max_connections,
-        keepalive: proxy_keepalive(proxy),
+    {
+        let mut server_options = ServerOptions::default();
+        server_options.bind = l.bind;
+        server_options.http_port = l.http_port;
+        server_options.socks_port = l.socks_port;
+        server_options.max_connections = l.max_connections;
+        server_options.keepalive = proxy_keepalive(proxy);
+        server_options
     }
 }
 
@@ -152,14 +158,16 @@ pub fn proxy_mitm_options(proxy: &Proxy) -> Result<Option<MitmOptions>, MappingE
         .mitm
         .as_ref()
         .map(|m| {
-            Ok(MitmOptions {
-                ca: None,
-                passphrase: None,
-                passphrase_file: None,
-                cert_ttl: m.cert_ttl,
-                cert_cache_max: m.cert_cache_max_entries,
-                upstream_tls: mitm_upstream_tls(m)?,
-                bypass_hosts: mitm_bypass_hosts(m)?,
+            Ok({
+                let mut mitm_options = MitmOptions::default();
+                mitm_options.ca = None;
+                mitm_options.passphrase = None;
+                mitm_options.passphrase_file = None;
+                mitm_options.cert_ttl = m.cert_ttl;
+                mitm_options.cert_cache_max = m.cert_cache_max_entries;
+                mitm_options.upstream_tls = mitm_upstream_tls(m)?;
+                mitm_options.bypass_hosts = mitm_bypass_hosts(m)?;
+                mitm_options
             })
         })
         .transpose()
@@ -349,14 +357,16 @@ pub(crate) fn build_routing_input(
     }
     let mut listeners = proxy_server_options(proxy).listeners();
     listeners.extend_from_slice(extra_listeners);
-    Ok(RoutingInput {
-        profiles,
-        routing: proxy.routing.clone(),
-        filter: global_filter(&proxy.filter)?,
-        mitm_enabled: proxy.mitm.is_some(),
-        listeners,
-        keepalive: proxy_keepalive(proxy),
-        connect_timeout: proxy.network.connect_timeout,
+    Ok({
+        let mut routing_input = RoutingInput::default();
+        routing_input.profiles = profiles;
+        routing_input.routing = proxy.routing.clone();
+        routing_input.filter = global_filter(&proxy.filter)?;
+        routing_input.mitm_enabled = proxy.mitm.is_some();
+        routing_input.listeners = listeners;
+        routing_input.keepalive = proxy_keepalive(proxy);
+        routing_input.connect_timeout = proxy.network.connect_timeout;
+        routing_input
     })
 }
 

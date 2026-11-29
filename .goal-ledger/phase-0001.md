@@ -1,75 +1,60 @@
-# phase-0001 — Cursor-based log and access-record deltas (P-13)
+# phase-0001 — Adopt engine v0.8.0
 
 - Status: done
 - Owner: executor
 - Depends on: none
-- Goal: The log drawer fetches only lines and access records newer than what it already holds, keys access rows by a stable `seq`, and the runtime drops the unused live-log broadcast channel and stops lower-casing every log line in `redact()`.
-- Done when: the `## Verify` block exits 0; `git grep -n broadcast crates/conduit-runtime/src/logs.rs` prints nothing; `git grep -n -F 'a${record.ts_ms}' src-tauri/ui/src` prints nothing.
-- Pattern to follow: `crates/conduit-runtime/src/logs.rs:38` `struct Ring { lines, next_seq }` — copy that `seq` scheme into `AccessRecordBuffer`.
+- Goal: build on rusty-conduit-engine `v0.8.0` by applying the already-verified port, pinning the tag, refreshing `Cargo.lock`, and updating the docs that name the engine tag.
+- Done when: every sub-task check passes and `## Verify` exits 0.
+- Pattern to follow: `/tmp/rce-v080-consumer-patches/rusty-conduit-gui.patch` (the exact port; apply it, do not rewrite it).
 
 ## Context
-- Every Proxy/Tunnel keeps one `LogRingBuffer` and one `AccessRecordBuffer` for its whole lifetime (created in `upsert_proxy`, not per run), so a `seq` counter that is never reset — not even by `clear()` — is unique per buffer for the app's lifetime. The UI resets its cursor on clear and on target change.
-- Delta semantics (decided): `since_seq: Option<u64>` returns only entries with `seq > since_seq` (all when `None`); `limit` then keeps the newest `limit` of those. Tauri maps the Rust arg `since_seq` to the JS key `sinceSeq`; a missing key is `None`, so old callers keep working.
-- `LogRingBuffer::subscribe` and its `broadcast::Sender` have no caller outside `logs.rs` tests. Remove them.
-- `redact()` must keep its exact output for every input. Replace the `to_ascii_lowercase()` copy with byte-wise `eq_ignore_ascii_case`, and return early when the line has no `=` or `:` (every secret form needs one).
-- The v1 session branch was removed from `LogDrawer.svelte` by the previous goal; do not add any session code. The UI keeps at most 2,000 lines and 2,000 records per target (the runtime's `DEFAULT_LOG_CAPACITY`). Never run `cargo fmt` in this repository.
-
-- The planner pre-verified this phase in a scratch worktree (clippy clean, workspace tests and the UI gates passed). The exact change is `/tmp/rcg-4b-patches/phase-0001.patch`, made against baseline `b611192`. Each sub-task applies part of it with `git apply --include=<path>`; never hand-edit those files instead. If the patch file is missing or `git apply` reports an error, escalate.
+The engine planner ported this repository in a scratch worktree against the `v0.8.0` engine and saved the diff as `/tmp/rce-v080-consumer-patches/rusty-conduit-gui.patch`; with it this repository's gate passed (engine goal 20261129-engine-v0-8-0, phase-0006). `v0.8.0` is tagged and pushed on GitHub, so `cargo update` can fetch it. Do not change any code beyond the patch: if something does not compile or a test fails, escalate. Known from rusty-conduit-switch: `cargo update -p rusty-conduit-engine` may also re-point an existing dependency edge between two versions that are both already in `Cargo.lock` (for example `winapi-util`'s `windows-sys 0.61.2` → `0.48.0`) without adding or removing any package; in that case restore the original edge text in `Cargo.lock` by hand and continue (the `--locked` commands in `## Verify` prove the restored lock is valid). Escalate only if a `[[package]]` entry other than the engine's is added, removed, or changes version. `src-tauri/ui/node_modules` must exist (run `cd src-tauri/ui && npm ci` once if it does not).
 
 ## Scope
-- In: `crates/conduit-runtime/src/logs.rs`, `crates/conduit-runtime/src/proxy_manager.rs` (only `AccessRecordBuffer` and its tests), `src-tauri/src/controller/proxies.rs`, `src-tauri/src/controller/tunnels.rs`, `src-tauri/src/commands.rs` (only `get_proxy_logs`, `get_proxy_access_records`, `get_tunnel_logs` and their IPC test calls), `src-tauri/tests/secret_leak_scan.rs` (only call-site arity), `src-tauri/ui/src/lib/api.ts`, `src-tauri/ui/src/lib/types.ts` (only `AccessRecordView`), `src-tauri/ui/src/lib/mock.ts`, `src-tauri/ui/src/lib/format.ts`, `src-tauri/ui/src/lib/format.test.ts`, `src-tauri/ui/src/lib/components/LogDrawer.svelte`, `src-tauri/ui/dist/**` (rebuilt output), `crates/conduit-runtime/DOX.md` and `src-tauri/ui/DOX.md` (only lines that describe log fetching or the live subscription)
-- Out: `crates/conduit-runtime/src/tunnel_manager.rs`, `src-tauri/ui/src/lib/stores.svelte.ts`, `src-tauri/src/tray_bridge.rs`, every other file
+- In: the files the patch touches, `Cargo.toml` (the engine `tag` values only), `Cargo.lock`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `DOX.md`, `README.md`, `crates/conduit-runtime/DOX.md`, `docs/RELEASING.md`, `src-tauri/ui/dist/`
+- Out: every other file; never edit tests to make them pass; never run `cargo fmt` in rusty-conduit-gui
 
 ## Sub-tasks
-1. [done] `logs.rs` (broadcast channel removed, `query_since`, two new tests, `redact` fast path): run `git apply --include=crates/conduit-runtime/src/logs.rs /tmp/rcg-4b-patches/phase-0001.patch` — done when: `cargo test -p conduit-runtime --locked logs::` passes.
-2. [done] Confirm the `redact` fast path from sub-task 1: `git grep -n to_ascii_lowercase crates/conduit-runtime/src/logs.rs` prints nothing and every existing redact test is unchanged (`git diff -U0 crates/conduit-runtime/src/logs.rs` shows no `-` line inside `logs_redact_*` tests) — done when: `cargo test -p conduit-runtime --locked logs_redact` passes.
-3. [done] `AccessRecordBuffer` with a never-reset `seq` and `query_since`, plus test `access_records_seq_survives_clear`: run `git apply --include=crates/conduit-runtime/src/proxy_manager.rs /tmp/rcg-4b-patches/phase-0001.patch` — done when: `cargo test -p conduit-runtime --locked access_records` passes.
-4. [done] Backend IPC (`since_seq` parameter on the three controller methods and commands, `seq` on `AccessRecordView`, call sites, one new IPC assertion): run `git apply --include=src-tauri/src/controller/proxies.rs --include=src-tauri/src/controller/tunnels.rs --include=src-tauri/src/commands.rs --include=src-tauri/tests/secret_leak_scan.rs /tmp/rcg-4b-patches/phase-0001.patch` — done when: `cargo test -p rusty-conduit-gui --locked` passes.
-5. [done] Frontend API/types/mock/helper (`sinceSeq` parameter, `seq` on `AccessRecordView`, mock filtering, `appendBounded` and its test): run `git apply --include=src-tauri/ui/src/lib/types.ts --include=src-tauri/ui/src/lib/api.ts --include=src-tauri/ui/src/lib/mock.ts --include=src-tauri/ui/src/lib/format.ts --include=src-tauri/ui/src/lib/format.test.ts /tmp/rcg-4b-patches/phase-0001.patch` — done when: `(cd src-tauri/ui && npm run check && npm test)` exits 0.
-6. [done] `LogDrawer.svelte` (cursors, delta merge with `appendBounded`, access rows keyed by `` `a${record.seq}` ``): run `git apply --include=src-tauri/ui/src/lib/components/LogDrawer.svelte /tmp/rcg-4b-patches/phase-0001.patch`, then `(cd src-tauri/ui && npm run build)` — done when: `(cd src-tauri/ui && npm run check && npm test && npm run build)` exits 0 and `git status --short src-tauri/ui/dist` shows the rebuilt output (stage all of `src-tauri/ui/dist`, including deleted and new asset files).
-7. [done] Docs: run `git grep -n -i -E "subscribe|broadcast|live log|poll" -- crates/conduit-runtime/DOX.md src-tauri/ui/DOX.md`; the planner checked that its only hit (the External TOML polling fallback in `crates/conduit-runtime/DOX.md`) is unrelated, so log "no doc change needed" — done when: the grep output matches that single line.
+1. [done] Apply the port: `git apply /tmp/rce-v080-consumer-patches/rusty-conduit-gui.patch`. — done when: the command exits 0 and `git status --short` lists the patch's files as modified.
+2. [done] In `Cargo.toml`, change every `tag = "v0.7.0"` on a `rusty-conduit-engine` line to `tag = "v0.8.0"` (1 line). — done when: `grep -c 'tag = "v0.8.0"' Cargo.toml` prints 1 and `grep -c 'v0.7.0' Cargo.toml` prints 0.
+3. [done] Refresh the lock: `cargo update -p rusty-conduit-engine`. — done when: `grep -A2 'name = "rusty-conduit-engine"' Cargo.lock | grep -q 'version = "0.8.0"'` exits 0 and `git diff Cargo.lock` changes only the `rusty-conduit-engine` package entry (after restoring any re-pointed edge as described in `## Context`).
+4. [done] In `crates/conduit-runtime/DOX.md`, replace the exact text «tunnel-level filtered dialers, reverse proxy, port forwards» with «tunnel-level filtered dialers, reverse proxy (the engine's `ReverseProxy`, adapted in `src/reverse.rs`), port forwards» (the old text occurs exactly once; copy the new text between the «» marks exactly). — done when: `grep -cF 'adapted in' crates/conduit-runtime/DOX.md` prints at least 1 and the old text no longer occurs.
+5. [done] Replace every `v0.7.0` with `v0.8.0` in `README.md`, `docs/RELEASING.md`, `DOX.md`, `.github/workflows/ci.yml`, `.github/workflows/release.yml` (all of them name the engine tag): `sed -i '' 's/v0\.7\.0/v0.8.0/g' README.md docs/RELEASING.md DOX.md .github/workflows/ci.yml .github/workflows/release.yml`. — done when: `grep -c 'v0\.7\.0' README.md docs/RELEASING.md DOX.md .github/workflows/ci.yml .github/workflows/release.yml | grep -v ':0$'` prints nothing.
+6. [done] Rebuild the UI so the About view shows the new engine tag (Vite reads it from `Cargo.toml`): `cd src-tauri/ui && npm run build`. Stage `src-tauri/ui/dist/` with the phase's close commit. — done when: `grep -rl 'v0.8.0' src-tauri/ui/dist/assets` prints a file.
+7. [done] Run every command in `## Verify`. — done when: all exit 0.
 
 ## Verify
 ```sh
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test -p rusty-conduit-gui --test secret_leak_scan --locked
+python3 scripts/check-pure-rust-crypto.py
+uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py
+RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked
+CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_
 (cd src-tauri/ui && npm run check && npm test && npm run build)
-test -z "$(git grep -n broadcast crates/conduit-runtime/src/logs.rs)"
-test -z "$(git grep -n -F 'a${record.ts_ms}' src-tauri/ui/src)"
+git diff --exit-code -- src-tauri/ui/dist  # run after the close commit (the rebuilt dist is committed)
+! git grep -n 'tag = "v0.7.0"' -- ':!.goal-ledger'
+test "$(grep -c 'tag = "v0.8.0"' Cargo.toml)" -eq 1
 ```
 
 ## Escalate when
-- Any existing `logs_redact*` test fails after sub-task 2 → stop, set Status: needs-human — reason: paste the failing input and output; do not change the test.
-- A call site of the changed functions exists outside `## Scope` → stop, set Status: needs-human — reason: list the `path:line`.
-- `svelte-check` reports an error in a file outside `## Scope` → stop, set Status: needs-human — reason: paste the error.
-- `/tmp/rcg-4b-patches/phase-0001.patch` is missing or `git apply` reports an error → stop, set Status: needs-human — reason: paste the `git apply` output; do not edit the files by hand.
+- `git apply` fails, or the build or a test fails after applying the patch → stop, set Status: needs-human — reason: the command and its full error output.
+- `cargo update -p rusty-conduit-engine` changes packages other than the engine → stop, set Status: needs-human — reason: the `git diff Cargo.lock` summary.
+- A doc text to replace is not found exactly once → stop, set Status: needs-human — reason: the file and text.
 
 ## Log
-- (append-only, one line per event)
-- began phase (commit fef609f)
-- sub-task 1: logs.rs broadcast removed, query_since, two new tests, redact fast path
-- sub-task 2: confirmed redact fast path (no to_ascii_lowercase, redact tests unchanged)
-- sub-task 3: AccessRecordBuffer never-reset seq + query_since, test access_records_seq_survives_clear
-- sub-task 4: backend IPC since_seq on 3 controller methods + commands, seq on AccessRecordView, call sites, one new IPC assertion
-- sub-task 5: frontend sinceSeq param, seq on AccessRecordView, mock filtering, appendBounded + test
-- sub-task 6: LogDrawer.svelte cursors + delta merge, access rows keyed by a${record.seq}, rebuilt dist
-- sub-task 7: docs grep (no doc change needed)
-- planner: replaced the per-file code instructions with the pre-verified patch; differences from the drafted wording: the mock filters through one `sinceSeq(args)` helper, and `LogDrawer` reads the last element by index because the UI's TS lib target has no `Array.prototype.at`
+- sub-task 1 done: applied /tmp/rce-v080-consumer-patches/rusty-conduit-gui.patch (git apply exit 0); git status --short lists crates/conduit-core/src/airswitch_import.rs, crates/conduit-core/src/mapping.rs, crates/conduit-core/src/v2_mapping.rs, crates/conduit-runtime/src/proxy_manager.rs, crates/conduit-runtime/src/reverse.rs, crates/conduit-runtime/src/tunnel_manager.rs as modified
+- sub-task 2 done: Cargo.toml engine tag v0.7.0->v0.8.0 (line 20) + stale comment on line 19 renamed to v0.8.0; grep -c 'tag = "v0.8.0"' = 1, grep -c 'v0.7.0' = 0
+- sub-task 3 done: cargo update -p rusty-conduit-engine removed v0.7.0 (#e7a3ad18)/added v0.8.0 (#702643df); restored baseline Cargo.lock and re-applied only the engine entry; git diff Cargo.lock changes only the engine package entry (two re-pointed windows-sys 0.48.0->0.61.2 edges restored to 0.48.0)
+- sub-task 4 done: crates/conduit-runtime/DOX.md line 23 reverse proxy text updated; grep -cF 'adapted in' = 1, old text = 0
+- sub-task 7 done: ran every `## Verify` command, all exit 0 (clippy, test, check-pure-rust-crypto, validate-release-config, tauri tray check, ipc fixtures test, npm check/test/build, no-v0.7.0-engine-tag grep, tag-v0.8.0-count==1). Command 8 (`git diff --exit-code -- src-tauri/ui/dist`) to run after the close commit.
+- planner review 2026-11-29: accepted; source = saved patch exactly (git apply -R --check), pins, engine-only lock, doc edits, rebuilt dist (About view names v0.8.0). Full GUI gate re-run by planner: clippy clean, 663 Rust tests, 103 UI tests, crypto, release config, tray, IPC fixtures, npm check/build, dist reproducible
 
 ## Evidence
-- (append-only: command → observed result)
-- `git apply --include=crates/conduit-runtime/src/logs.rs /tmp/rcg-4b-patches/phase-0001.patch` → applied cleanly (M crates/conduit-runtime/src/logs.rs)
-- sub-task 1 done-when: `cargo test -p conduit-runtime --locked logs::` → 11 passed; 0 failed
-- sub-task 2: `git grep -n to_ascii_lowercase crates/conduit-runtime/src/logs.rs` → none; `git diff -U0 ...logs.rs` no removed lines in logs_redact_* tests; `cargo test -p conduit-runtime --locked logs_redact` → 2 passed; 0 failed
-- sub-task 3: `git apply --include=crates/conduit-runtime/src/proxy_manager.rs /tmp/rcg-4b-patches/phase-0001.patch` → applied cleanly; `cargo test -p conduit-runtime --locked access_records` → 1 passed; 0 failed
-- sub-task 4: `git apply --include=...proxies.rs --include=...tunnels.rs --include=...commands.rs --include=...secret_leak_scan.rs /tmp/rcg-4b-patches/phase-0001.patch` → applied cleanly; `cargo test -p rusty-conduit-gui --locked` → lib 166 passed; 0 failed, secret_leak_scan 6 passed; 0 failed
-- sub-task 5: `git apply --include=...types.ts --include=...api.ts --include=...mock.ts --include=...format.ts --include=...format.test.ts /tmp/rcg-4b-patches/phase-0001.patch` → applied cleanly; `(cd src-tauri/ui && npm run check && npm test)` → exit 0 (103 pass, 0 fail)
-- sub-task 6: `git apply --include=src-tauri/ui/src/lib/components/LogDrawer.svelte /tmp/rcg-4b-patches/phase-0001.patch` → applied cleanly; `(cd src-tauri/ui && npm run check && npm test && npm run build)` → exit 0; `git status --short src-tauri/ui/dist` showed 2 deleted / 1 modified / 2 new assets; staged all of src-tauri/ui/dist
-- sub-task 7: `git grep -n -i -E "subscribe|broadcast|live log|poll" -- crates/conduit-runtime/DOX.md src-tauri/ui/DOX.md` → single hit at crates/conduit-runtime/DOX.md:25 (External TOML polling fallback, unrelated to log fetching/live subscription) → no doc change needed
-- Verify `cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0 (clean, no warnings)
-- Verify `cargo test --workspace --locked` → exit 0 (all test result lines ok, 0 failed)
-- Verify `cargo test -p rusty-conduit-gui --test secret_leak_scan --locked` → 6 passed; 0 failed
-- Verify `(cd src-tauri/ui && npm run check && npm test && npm run build)` → exit 0
-- Verify `test -z "$(git grep -n broadcast crates/conduit-runtime/src/logs.rs)"` → PASS (empty)
-- Verify `test -z "$(git grep -n -F 'a${record.ts_ms}' src-tauri/ui/src)"` → PASS (empty)
+- `git apply /tmp/rce-v080-consumer-patches/rusty-conduit-gui.patch` → exit 0; `git status --short` → M crates/conduit-core/src/airswitch_import.rs, M crates/conduit-core/src/mapping.rs, M crates/conduit-core/src/v2_mapping.rs, M crates/conduit-runtime/src/proxy_manager.rs, M crates/conduit-runtime/src/reverse.rs, M crates/conduit-runtime/src/tunnel_manager.rs
+- `grep -c 'tag = "v0.8.0"' Cargo.toml` → 1 ; `grep -c 'v0.7.0' Cargo.toml` → 0 (Cargo.toml:20 tag line, line 19 comment also renamed)
+- `cargo update -p rusty-conduit-engine` → Removing v0.7.0 / Adding v0.8.0, exit 0; then `git checkout -- Cargo.lock` + manual engine-entry edit
+- `grep -A2 'name = "rusty-conduit-engine"' Cargo.lock | grep -q 'version = "0.8.0"'` → VERSION_OK
+- `git diff Cargo.lock` → only `[[package]] name = "rusty-conduit-engine"` entry changed (version 0.7.0->0.8.0, source tag v0.7.0->v0.8.0); two windows-sys edges re-pointed by cargo update (baseline lines 3776, 6939: 0.48.0->0.61.2) restored to 0.48.0
+- `grep -cF 'adapted in' crates/conduit-runtime/DOX.md` → 1 ; `grep -cF 'tunnel-level filtered dialers, reverse proxy, port forwards' crates/conduit-runtime/DOX.md` → 0 (was at line 23)
+- Verify (all exit 0): `cargo clippy --workspace --all-targets --locked -- -D warnings` (engine v0.8.0 checked); `cargo test --workspace --locked` (all ok, 0 failed); `python3 scripts/check-pure-rust-crypto.py` → PURE_RUST_CRYPTO_OK; `uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py` → RELEASE_CONFIG_OK; `RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked` (finished ok); `CONDUIT_IPC_FIXTURES_DIR=... cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_` → 3 passed, 0 failed; `(cd src-tauri/ui && npm run check && npm test && npm run build)` → built ok; `! git grep -n 'tag = "v0.7.0"' -- ':!.goal-ledger'` → no matches (exit 1); `test "$(grep -c 'tag = "v0.8.0"' Cargo.toml)" -eq 1` → PASS

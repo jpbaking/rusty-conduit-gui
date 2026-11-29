@@ -961,7 +961,7 @@ impl ProxyManager {
             logger.clone(),
         );
         if let Some(m) = &mitm {
-            handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()), false);
+            handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()));
         }
         if proxy.socks_block_web {
             handlers = handlers.with_socks_block_web();
@@ -1379,10 +1379,11 @@ impl ProxyManager {
                 }
                 let input =
                     proxy_to_routing_input(proxy, &passwords, &[]).map_err(invalid)?;
-                let mut opts = DialerOptions {
-                    keepalive: input.keepalive,
-                    filter: input.filter.clone().map(Arc::new),
-                    ..DialerOptions::default()
+                let mut opts = {
+                    let mut dialer_options = DialerOptions::default();
+                    dialer_options.keepalive = input.keepalive;
+                    dialer_options.filter = input.filter.clone().map(Arc::new);
+                    dialer_options
                 };
                 if let Some(UpstreamKind::Tunnel { tunnel_id }) = profile.map(|p| &p.kind) {
                     let dialer = self

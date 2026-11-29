@@ -121,7 +121,11 @@ pub fn import_airswitch_bak(json: &str, name: Option<&str>) -> Result<AirSwitchI
     if !options.keys().any(|k| k.starts_with('+')) {
         return Err(ImportError::NoProfiles);
     }
-    let imported = engine::convert(json, &ImportOptions { profile: name.map(str::to_string) })?;
+    let imported = engine::convert(json, &{
+        let mut import_options = ImportOptions::default();
+        import_options.profile = name.map(str::to_string);
+        import_options
+    })?;
 
     let mut secrets = Vec::new();
     let mut warnings: Vec<String> = imported

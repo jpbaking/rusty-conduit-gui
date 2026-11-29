@@ -11,85 +11,41 @@
 //! every locally resolved IP, so an IP/CIDR-only allowlist still admits a hostname that
 //! resolves into it, and DNS-to-blocked-IP bypasses are refused.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use conduit_core::EngineConfig;
 use conduit_ssh::RemoteForward;
 use rusty_conduit_engine::logging::{AccessLogger, Logger, ProxyDirection};
 use rusty_conduit_engine::mitm::MitmState;
-use rusty_conduit_engine::routing::{
-    RoutingInput, RoutingSetupError, RoutingState, DEFAULT_CONNECT_TIMEOUT,
-};
-use rusty_conduit_engine::server::{
-    EngineHandlers, ListenPlan, ListenerRole, ProtocolHandlers, Server, ShutdownReport,
-};
-use rusty_conduit_engine::upstream::DialerOptions;
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
+pub(crate) use rusty_conduit_engine::reverse::ReverseForward;
+use rusty_conduit_engine::reverse::{ReverseProxy as EngineReverseProxy, ReverseProxyOptions};
+use rusty_conduit_engine::server::{EngineHandlers, ProtocolHandlers, ShutdownReport};
 
-/// One reverse listener: `remote` on the SSH target forwards to `local` on this machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReverseForward {
-    pub remote: SocketAddr,
-    pub local: SocketAddr,
-}
-
-impl ReverseForward {
-    /// The `ssh -R` spec, `remote_ip:remote_port:local_ip:local_port` (IPv6 bracketed).
-    pub(crate) fn spec(&self) -> String {
-        format!("{}:{}", self.remote, self.local)
-    }
-
-    /// The `tcpip-forward` request for the russh engine.
-    pub(crate) fn to_remote_forward(&self) -> RemoteForward {
-        RemoteForward {
-            remote: self.remote,
-            host: self.local.ip().to_string(),
-            port: self.local.port(),
-        }
+/// The `tcpip-forward` request for the russh engine.
+pub(crate) fn to_remote_forward(forward: &ReverseForward) -> RemoteForward {
+    RemoteForward {
+        remote: forward.remote,
+        host: forward.local.ip().to_string(),
+        port: forward.local.port(),
     }
 }
 
-/// Plan for the reverse proxy: ephemeral loopback ports, never reachable directly from the
-/// network. They are bound once, so the remote forwards stay stable across reconnects.
-pub(crate) fn reverse_listen_plan(cfg: &EngineConfig) -> ListenPlan {
-    let ephemeral = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    if cfg.is_reverse_multiplexed() {
-        return ListenPlan::Multiplexed(ephemeral);
-    }
-    ListenPlan::Separate {
-        http: (cfg.reverse_http_port > 0).then_some(ephemeral),
-        socks: (cfg.reverse_socks_port > 0).then_some(ephemeral),
-    }
-}
-
-/// Reverse routing: every request egresses through `direct` (local DNS), with the reverse
-/// allow/block filter enforced by the direct dialer, the configured keepalive, and the
-/// default connect timeout.
-pub(crate) fn reverse_routing(cfg: &EngineConfig) -> Result<RoutingState, RoutingSetupError> {
-    let input = RoutingInput {
-        filter: None,
-        mitm_enabled: cfg.mitm_enabled,
-        keepalive: cfg.keepalive,
-        connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-        ..RoutingInput::default()
-    };
-    let opts = DialerOptions {
-        filter: cfg.reverse_filter.clone().map(Arc::new),
-        ..DialerOptions::default()
-    };
-    RoutingState::from_input(&input, opts)
+/// The engine reverse-proxy options for `cfg`.
+pub(crate) fn reverse_options(cfg: &EngineConfig) -> ReverseProxyOptions {
+    let mut opts = ReverseProxyOptions::default();
+    opts.remote_bind = cfg.reverse_bind;
+    opts.http_port = cfg.reverse_http_port;
+    opts.socks_port = cfg.reverse_socks_port;
+    opts.max_connections = cfg.reverse_max_connections;
+    opts.filter = cfg.reverse_filter.clone();
+    opts.mitm_enabled = cfg.mitm_enabled;
+    opts.keepalive = cfg.keepalive;
+    opts
 }
 
 /// A running reverse proxy server.
 #[derive(Debug)]
-pub(crate) struct ReverseProxy {
-    forwards: Vec<ReverseForward>,
-    token: CancellationToken,
-    run: JoinHandle<ShutdownReport>,
-    reaper: Option<JoinHandle<()>>,
-}
+pub(crate) struct ReverseProxy(EngineReverseProxy);
 
 impl ReverseProxy {
     /// Binds and starts serving, or returns `Ok(None)` when no reverse port is configured.
@@ -105,10 +61,6 @@ impl ReverseProxy {
         if !cfg.reverse_enabled {
             return Ok(None);
         }
-
-        let routing = reverse_routing(cfg)
-            .map_err(|e| format!("reverse proxy routing setup failed: {e}"))?
-            .shared();
         let mitm = match mitm_ca_pem.filter(|_| cfg.mitm_enabled) {
             Some(pem) => Some(
                 MitmState::from_pem_bytes(pem, pem, &cfg.mitm_options)
@@ -124,77 +76,61 @@ impl ReverseProxy {
             .clone()
             .with_direction(ProxyDirection::Reverse)
             .with_routing_fields(false);
-        let mut handlers = EngineHandlers::from_routing(routing, access, logger.clone());
-        if let Some(m) = &mitm {
-            handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()), false);
-        }
-        if cfg.socks_block_web {
-            handlers = handlers.with_socks_block_web();
-        }
-        let handlers: Arc<dyn ProtocolHandlers> = Arc::new(handlers);
-        let server = Server::bind(reverse_listen_plan(cfg), handlers, logger.clone())
-            .await
-            .map_err(|e| format!("reverse proxy: {e}"))?
-            .with_max_connections(cfg.reverse_max_connections)
-            .with_tcp_keepalive(cfg.keepalive);
-
-        let mut forwards = Vec::new();
-        for (role, local) in server.listeners() {
-            let port = match role {
-                ListenerRole::Http | ListenerRole::Multiplexed => cfg.reverse_http_port,
-                ListenerRole::Socks => cfg.reverse_socks_port,
-            };
-            let remote = SocketAddr::new(cfg.reverse_bind, port);
-            let forward = ReverseForward { remote, local };
-            logger.info(format!(
-                "reverse {role} proxy listening on {local}, exposed on SSH target at {remote} \
-                 (ssh -R {})",
-                forward.spec()
-            ));
-            forwards.push(forward);
-        }
-
-        let token = server.shutdown_token();
-        let reaper = mitm
-            .as_ref()
-            .map(|m| m.cache.spawn_reaper(token.clone(), logger.clone()));
-        let run = tokio::spawn(server.run());
-        Ok(Some(Self {
-            forwards,
-            token,
-            run,
-            reaper,
-        }))
+        let build_handlers = |routing| {
+            let mut handlers = EngineHandlers::from_routing(routing, access, logger.clone());
+            if let Some(m) = &mitm {
+                handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()));
+            }
+            if cfg.socks_block_web {
+                handlers = handlers.with_socks_block_web();
+            }
+            Arc::new(handlers) as Arc<dyn ProtocolHandlers>
+        };
+        let proxy =
+            EngineReverseProxy::start(&reverse_options(cfg), mitm.as_ref(), logger, build_handlers)
+                .await?;
+        Ok(proxy.map(Self))
     }
 
     /// The loopback addresses the reverse proxy listens on, on this machine.
-    pub(crate) fn local_listeners(&self) -> Vec<SocketAddr> {
-        self.forwards.iter().map(|forward| forward.local).collect()
+    pub(crate) fn local_listeners(&self) -> Vec<std::net::SocketAddr> {
+        self.0.local_listeners()
     }
 
     /// The remote forwards for the bound listeners.
     pub(crate) fn forwards(&self) -> &[ReverseForward] {
-        &self.forwards
+        self.0.forwards()
     }
 
     /// Stops accepting, drains in-flight connections, and joins the certificate reaper.
     pub(crate) async fn shutdown(self) -> ShutdownReport {
-        self.token.cancel();
-        let report = self.run.await.unwrap_or(ShutdownReport { drained: false });
-        if let Some(reaper) = self.reaper {
-            let _ = reaper.await;
-        }
-        report
+        self.0.shutdown().await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
     use rusty_conduit_engine::filter::{access_denied_error, is_access_denied, HostFilter};
     use rusty_conduit_engine::logging::{AccessLogConfig, LogFormat, LogLevel};
     use rusty_conduit_engine::router::RouteRequest;
-    use rusty_conduit_engine::routing::{Inbound, RouteResolver};
+    use rusty_conduit_engine::routing::{Inbound, RouteResolver, RoutingSetupError, RoutingState};
+    use rusty_conduit_engine::server::ListenPlan;
+
+    /// Plan for the reverse proxy: ephemeral loopback ports, never reachable directly from the
+    /// network. They are bound once, so the remote forwards stay stable across reconnects.
+    fn reverse_listen_plan(cfg: &EngineConfig) -> ListenPlan {
+        reverse_options(cfg).listen_plan()
+    }
+
+    /// Reverse routing: every request egresses through `direct` (local DNS), with the reverse
+    /// allow/block filter enforced by the direct dialer, the configured keepalive, and the
+    /// default connect timeout.
+    fn reverse_routing(cfg: &EngineConfig) -> Result<RoutingState, RoutingSetupError> {
+        reverse_options(cfg).routing()
+    }
 
     fn config() -> EngineConfig {
         let profile = conduit_core::SessionProfile {
@@ -220,7 +156,7 @@ mod tests {
             ..forward
         };
         assert_eq!(v6.spec(), "[::1]:8080:127.0.0.1:50000");
-        let remote = forward.to_remote_forward();
+        let remote = to_remote_forward(&forward);
         assert_eq!(remote.remote, forward.remote);
         assert_eq!(remote.host, "127.0.0.1");
         assert_eq!(remote.port, 50000);

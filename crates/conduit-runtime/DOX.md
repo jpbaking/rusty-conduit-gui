@@ -20,7 +20,7 @@ Owns everything under `crates/conduit-runtime/`. Inherits all root DOX rules and
 - `cargo test -p conduit-runtime` — includes loopback E2E suites; `tests/openssh_tunnels.rs` needs a real `ssh` client, and the MITM interception test in `tests/e2e_tunnels.rs` runs only on Linux.
 
 ## Feature Map
-- **Tunnel manager** — supervises v2 Tunnels (hops, optional forward proxy/MITM, tunnel-level filtered dialers, reverse proxy, port forwards, and in-process `-L` proxy forward dialers) and exposes them as dialers. Start: `src/tunnel_manager.rs`. Files: `src/forward_dialer.rs`, `src/port_forward.rs`, `src/reverse.rs`, `src/backoff.rs`.
+- **Tunnel manager** — supervises v2 Tunnels (hops, optional forward proxy/MITM, tunnel-level filtered dialers, reverse proxy (the engine's `ReverseProxy`, adapted in `src/reverse.rs`), port forwards, and in-process `-L` proxy forward dialers) and exposes them as dialers. Start: `src/tunnel_manager.rs`. Files: `src/forward_dialer.rs`, `src/port_forward.rs`, `src/reverse.rs`, `src/backoff.rs`.
 - **Proxy manager and hot reload** — runs every saved Proxy, compiles hot-swappable routing (including tunnel and `-L` proxy-forward upstreams), resolves vaulted upstream passwords and MITM CA. Start: `src/proxy_manager.rs`. Files: `src/forward_dialer.rs`.
 - **External TOML link mode** — follows a linked `rusty-conduit-switch` `config.toml` with `notify` file events on its parent directory (including Kubernetes `..data` symlink swaps; polling fallback where OS events are unavailable) and reloads on change. Start: `src/toml_watcher.rs`.
 - **Logs and events** — bounded, redacted per-session logs and the UI event bus. Start: `src/logs.rs`. Files: `src/events.rs`.
