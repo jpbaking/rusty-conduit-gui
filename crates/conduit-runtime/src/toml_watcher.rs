@@ -1,21 +1,27 @@
 //! External TOML link mode: follow a `rusty-conduit-switch` `config.toml` on disk.
 //!
-//! [`spawn_toml_watcher`] polls the linked file every debounce window (clamped to
-//! [`MIN_DEBOUNCE_MS`]..=[`MAX_DEBOUNCE_MS`]). When its `(mtime, len)` changes it reads the
-//! bytes; when the bytes changed it waits one more window, re-reading until two reads agree, so
-//! a burst of saves is applied once. Pure Rust: no OS file-notification crates.
+//! [`spawn_toml_watcher`] follows the linked file with OS file events (`notify`: FSEvents,
+//! inotify, ReadDirectoryChangesW) on its parent directory, so editors that replace the file and
+//! Kubernetes ConfigMaps that swap the `..data` symlink are seen too. After an event it waits for
+//! a quiet debounce window (clamped to [`MIN_DEBOUNCE_MS`]..=[`MAX_DEBOUNCE_MS`], but never longer
+//! than [`MAX_WAIT_WINDOWS`] windows after the first event, so a steady stream of writes still
+//! reports), then reads the file and reports it when its bytes changed. Where OS events are not
+//! available it falls back to `notify`'s polling watcher at the debounce window.
 //!
 //! [`merge_external_toml`] folds a parsed file into the running [`Proxy`], keeping the app-owned
 //! fields (`id`, `name`, `source`, `autostart`, `enabled`, `mitm`) and the vaulted password of
 //! every profile whose name still matches. Inline passwords in the file are never kept.
 
 use std::future::Future;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use conduit_core::{
     import_rusty_conduit_switch_toml, Proxy, SwitchTomlImport, UpstreamPasswordSource,
 };
+use notify::{RecursiveMode, Watcher};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +29,8 @@ use tokio_util::sync::CancellationToken;
 pub const MIN_DEBOUNCE_MS: u64 = 250;
 /// Longest poll / coalescing window.
 pub const MAX_DEBOUNCE_MS: u64 = 10_000;
+/// A burst of events is coalesced for at most this many windows after its first event.
+pub const MAX_WAIT_WINDOWS: u32 = 4;
 
 /// The poll window for a requested `debounce_ms`.
 pub fn clamp_debounce(debounce_ms: u64) -> Duration {
@@ -61,25 +69,36 @@ impl Drop for TomlWatcherHandle {
     }
 }
 
-type Stamp = Option<(Option<SystemTime>, u64)>;
-
-fn stamp(path: &Path) -> Stamp {
-    std::fs::metadata(path)
-        .ok()
-        .map(|m| (m.modified().ok(), m.len()))
-}
-
-/// Sleeps one window; `false` when cancelled.
-async fn tick(token: &CancellationToken, window: Duration) -> bool {
-    tokio::select! {
-        _ = token.cancelled() => false,
-        _ = tokio::time::sleep(window) => true,
+/// Whether `event` touches the watched file (or the `..data` symlink a Kubernetes ConfigMap swaps).
+fn is_relevant(event: &notify::Event, name: &OsString) -> bool {
+    if matches!(event.kind, notify::EventKind::Access(_)) {
+        return false;
     }
+    event.paths.is_empty()
+        || event
+            .paths
+            .iter()
+            .any(|p| p.file_name().is_some_and(|n| n == name.as_os_str() || n == "..data"))
 }
 
-/// Watches `path`, calling `on_event` for every settled change. The first settled read counts
-/// as a change, so a file edited while nothing watched it is still applied. `on_event` runs on
-/// the watcher task; the next poll waits for it.
+/// An OS watcher on `dir`, or `notify`'s polling watcher when OS events are unavailable.
+fn start_watcher(dir: &Path, name: OsString, window: Duration, tx: mpsc::UnboundedSender<()>) -> notify::Result<Box<dyn Watcher + Send>> {
+    let handler = move |res: notify::Result<notify::Event>| {
+        if res.as_ref().map_or(true, |event| is_relevant(event, &name)) {
+            let _ = tx.send(());
+        }
+    };
+    let mut watcher: Box<dyn Watcher + Send> = match notify::recommended_watcher(handler.clone()) {
+        Ok(w) => Box::new(w),
+        Err(_) => Box::new(notify::PollWatcher::new(handler, notify::Config::default().with_poll_interval(window))?),
+    };
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+/// Watches `path`, calling `on_event` for every settled change. The first read counts as a
+/// change, so a file edited while nothing watched it is still applied. `on_event` runs on the
+/// watcher task; events that arrive meanwhile are coalesced into the next read.
 pub fn spawn_toml_watcher<F, Fut>(path: PathBuf, debounce_ms: u64, mut on_event: F) -> TomlWatcherHandle
 where
     F: FnMut(TomlWatchEvent) -> Fut + Send + 'static,
@@ -89,51 +108,65 @@ where
     let token = CancellationToken::new();
     let cancel = token.clone();
     let task = tokio::spawn(async move {
+        let name = path.file_name().map(OsString::from).unwrap_or_default();
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel::<()>();
+        // Without any watcher (the directory cannot be watched), tick every window instead.
+        let _watcher = match start_watcher(&dir, name, window, tx.clone()) {
+            Ok(w) => Some(w),
+            Err(_) => {
+                let ticker = cancel.clone();
+                tokio::spawn(async move {
+                    while !ticker.is_cancelled() {
+                        tokio::time::sleep(window).await;
+                        if tx.send(()).is_err() {
+                            break;
+                        }
+                    }
+                });
+                None
+            }
+        };
         let mut last_bytes: Option<Vec<u8>> = None;
-        let mut last_stamp: Stamp = None;
         let mut failing = false;
+        let mut pending = true;
         loop {
-            if !tick(&cancel, window).await {
-                return;
+            if !pending {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    ev = rx.recv() => if ev.is_none() { return },
+                }
             }
-            let now = stamp(&path);
-            if now.is_some() && now == last_stamp && !failing {
-                continue;
+            // Debounce: a quiet window, bounded by MAX_WAIT_WINDOWS after the first event.
+            let deadline = tokio::time::Instant::now() + window * MAX_WAIT_WINDOWS;
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(window) => break,
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    ev = rx.recv() => if ev.is_none() { return },
+                }
             }
-            let mut current = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
+            pending = false;
+            while rx.try_recv().is_ok() {}
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    failing = false;
+                    if last_bytes.as_ref() != Some(&bytes) {
+                        last_bytes = Some(bytes.clone());
+                        on_event(TomlWatchEvent::Changed(bytes)).await;
+                    }
+                }
                 Err(e) => {
                     if !failing {
                         failing = true;
                         on_event(TomlWatchEvent::Unreadable(e.to_string())).await;
                     }
-                    last_stamp = None;
-                    continue;
                 }
-            };
-            failing = false;
-            if last_bytes.as_ref() == Some(&current) {
-                last_stamp = now;
-                continue;
             }
-            // Coalesce rapid saves: wait until two reads one window apart agree.
-            let settled = loop {
-                if !tick(&cancel, window).await {
-                    return;
-                }
-                match std::fs::read(&path) {
-                    Ok(next) if next == current => break true,
-                    Ok(next) => current = next,
-                    Err(_) => break false,
-                }
-            };
-            if !settled {
-                last_stamp = None;
-                continue;
-            }
-            last_stamp = stamp(&path);
-            last_bytes = Some(current.clone());
-            on_event(TomlWatchEvent::Changed(current)).await;
         }
     });
     TomlWatcherHandle { token, task }
@@ -344,5 +377,50 @@ target = "corp"
         .await
         .unwrap();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn channel_watcher(path: PathBuf) -> (TomlWatcherHandle, mpsc::UnboundedReceiver<TomlWatchEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let handle = spawn_toml_watcher(path, 0, move |event| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(event);
+            }
+        });
+        (handle, rx)
+    }
+
+    #[tokio::test]
+    async fn watcher_sees_a_save_that_renames_over_the_file() {
+        let path = temp_file(V1);
+        let (handle, mut rx) = channel_watcher(path.clone());
+        assert_eq!(wait(&mut rx).await, TomlWatchEvent::Changed(V1.as_bytes().to_vec()));
+        let staged = path.with_file_name("config.toml.tmp");
+        std::fs::write(&staged, "a = 4\n").unwrap();
+        std::fs::rename(&staged, &path).unwrap();
+        assert_eq!(wait(&mut rx).await, TomlWatchEvent::Changed(b"a = 4\n".to_vec()));
+        handle.cancel();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watcher_follows_a_configmap_data_symlink_swap() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("conduit-toml-watch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("..v1")).unwrap();
+        std::fs::write(dir.join("..v1/config.toml"), "a = 1\n").unwrap();
+        symlink("..v1", dir.join("..data")).unwrap();
+        symlink("..data/config.toml", dir.join("config.toml")).unwrap();
+        let (handle, mut rx) = channel_watcher(dir.join("config.toml"));
+        assert_eq!(wait(&mut rx).await, TomlWatchEvent::Changed(b"a = 1\n".to_vec()));
+        // Kubernetes updates a ConfigMap by pointing `..data` at a new directory atomically.
+        std::fs::create_dir_all(dir.join("..v2")).unwrap();
+        std::fs::write(dir.join("..v2/config.toml"), "a = 2\n").unwrap();
+        symlink("..v2", dir.join("..data_tmp")).unwrap();
+        std::fs::rename(dir.join("..data_tmp"), dir.join("..data")).unwrap();
+        assert_eq!(wait(&mut rx).await, TomlWatchEvent::Changed(b"a = 2\n".to_vec()));
+        handle.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -24,7 +24,7 @@ use conduit_core::{
     HostKeyRecord, HostProfile, KnownHostsStore, ListenerConfig, Proxy, ProxyId, ReverseConfig,
     RouteInbound, RouteOneOrMany, RoutePortSpec, RoutingRule, SecretRef, SessionProfile,
     Timestamp, Tunnel, TunnelConfig, TunnelId, TunnelStartMode, UpstreamKind, UpstreamProfile,
-    CURRENT_SCHEMA_VERSION, V1_BACKUP_FILE_NAME,
+    CURRENT_SCHEMA_VERSION, V1_BACKUP_FILE_NAME, rule_to_target,
 };
 use conduit_runtime::{
     ManagerConfig, ProxyError, ProxyEvent, ProxyManager, ProxyState, ProxyTrafficSnapshot,
@@ -204,7 +204,7 @@ async fn connect_once(proxy: SocketAddr, port: u16, data: &[u8]) {
 // ---------------------------------------------------------------------- model builders
 
 fn port_rule(name: &str, port: u16, target: &str) -> RoutingRule {
-    let mut rule = RoutingRule::to_target(RouteOneOrMany::One(target.into()));
+    let mut rule = rule_to_target(RouteOneOrMany::One(target.into()));
     rule.name = Some(name.into());
     rule.port = Some(RouteOneOrMany::One(RoutePortSpec::Port(port)));
     rule
@@ -594,6 +594,9 @@ fn failover_chain_falls_through_to_direct_while_the_tunnel_is_down() {
         // Tunnel back: routes through it again.
         f.tunnels.start(bastion).await.unwrap();
         f.until_tunnel(bastion, SessionState::Connected).await;
+            // The dial that failed while the Tunnel was down put it in the engine's failover
+            // cooldown; wait that out before expecting the chain to prefer the Tunnel again.
+            tokio::time::sleep(rusty_conduit_engine::upstream::DEFAULT_FAILOVER_COOLDOWN).await;
         connect_once(listen, echo, b"bastion again").await;
         assert_eq!(requested(&node), 2);
         f.until_counters(id, "bastion again", |profiles, _| {
@@ -1081,7 +1084,7 @@ fn route_tester_and_test_upstream_against_live_listeners() {
 fn proxy_routes_through_synthetic_tunnel_and_forward_targets_with_filter() {
     use conduit_core::{
         forward_target_name, tunnel_target_name, ForwardDirection, ForwardProxyProtocol,
-        PortForward,
+        PortForward, rule_to_target,
     };
 
     run(async {
@@ -1128,7 +1131,7 @@ fn proxy_routes_through_synthetic_tunnel_and_forward_targets_with_filter() {
             port_rule("to-edge-tunnel", echo_direct_tunnel, &t_wire),
             port_rule("to-edge-http-fwd", echo_via_fwd, &f_wire),
             {
-                let mut r = RoutingRule::to_target(RouteOneOrMany::One(t_wire.clone()));
+                let mut r = rule_to_target(RouteOneOrMany::One(t_wire.clone()));
                 r.name = Some("to-blocked".into());
                 r.host = Some(RouteOneOrMany::One("blocked.example".into()));
                 r

@@ -243,7 +243,7 @@ When the user requests a durable behavior change, record it here or in the relev
 ## Project Contract
 
 - Cargo workspace at the repository root (`Cargo.toml`); members are `crates/*` and `src-tauri`. Shared dependency versions live in `[workspace.dependencies]`; pin them there, not in member crates.
-- `rusty-conduit-engine` comes from a Git tag pinned in the root `Cargo.toml`. Changing the tag is a release-level change (see `docs/RELEASING.md`).
+- `rusty-conduit-engine` is pinned in the root `Cargo.toml` (by `rev` until the engine's `v0.7.0` tag, with the `import` feature). Changing the pin is a release-level change (see `docs/RELEASING.md`).
 - Business logic lives in `crates/*`, which stay UI-agnostic. `src-tauri` only adapts them, and `src-tauri/ui` only talks to the backend over Tauri IPC.
 - The app never reads or writes `~/.ssh/config`, `~/.ssh/id_*`, `~/.ssh/known_hosts`, or the ambient `SSH_AUTH_SOCK`. Secrets live only in the vault, are referenced by UUID, and never appear in logs, exports, or UI state in clear.
 - Crypto stays pure Rust: no C crypto library may enter the dependency graph.

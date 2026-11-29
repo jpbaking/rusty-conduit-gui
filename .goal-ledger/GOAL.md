@@ -1,71 +1,62 @@
-# GOAL — Optimization roadmap Phase 1 for rusty-conduit-gui
+# GOAL — Optimization roadmap Phase 3b for rusty-conduit-gui
 
 ## Goal
-- Goal ID: 20261128-optimization-phase1
-- Outcome: The GUI ships optimized release builds and fast-unlocking debug builds, caps glibc malloc arenas on Linux, bounds Argon2 costs read from disk and zeroizes raw key copies, imports and exports CLI `config.toml` without the `error_page` / `@tunnel:` / `@forward:` / `socks_block_web` drift, fixes the v2 UI usage, host-key, preset, and IPC-type gaps, gates the `ssh` parent thread to Linux and sweeps stale runtime directories, and caches Rust builds in the release workflow.
-- Done when: the Full verification command exits 0, every phase `## Verify` passes, and `git diff <baseline>..HEAD` touches only paths named under some phase's `Scope: In`.
+- Goal ID: 20261129-optimization-phase3b
+- Outcome: rusty-conduit-gui builds against the current untagged engine (`rev` pin, with the `import` feature), stores Proxy routing in the engine's `Serialize` routing types instead of its own copy (same JSON for the frontend and saved files), imports AirSwitch / ZeroOmega / SwitchyOmega backups through the engine's importer (gaining nested SwitchProfile / VirtualProfile / rule-list flattening and the B-08 fixes, keeping colors and Vault secret extraction), and follows linked switch TOML files with `notify` events instead of 250 ms polling (M-02 consumer side) — with user-visible behavior unchanged except the recorded differences.
+- Done when: the Full verification command exits 0; `Cargo.toml` pins the engine by `rev` (71d62a7bc14ef1bc7de8d58282e6f7c29efc7192, from goal 20261129-engine-import-color); `crates/conduit-core/src/v2_model.rs` defines no routing struct or enum of its own and `v2_mapping.rs` has no routing field-by-field conversion; `airswitch_import.rs` converts through `rusty_conduit_engine::import::convert`; `toml_watcher.rs` has no polling loop; every phase `## Verify` passes.
 - Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0006
+- Last completed phase: phase-0004
 
 ## Execution
 - Execution mode: delegated
-- Planner tier: Claude Code (claude-opus-5-5)
-- Executor tier: agy --model gemini-4-neon-medium via the herdr-subagent skill (fallback: claude --model opus --effort medium via herdr-subagent while agy is rate-limited)
-- Full verification: cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo test -p rusty-conduit-gui --test secret_leak_scan && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && (cd src-tauri/ui && npm ci && npm run check && npm test && npm run build)
+- Planner tier: Claude Code (Fable 5)
+- Executor tier: claude --model ornith --effort high via the herdr-subagent skill
+- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && (cd src-tauri/ui && npm run check && npm test)
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261128-optimization-phase1
-- Baseline commit: bfcae88ea5e88f46691d34233e4eef963475e9b4
-- Starting upstream at start: origin/main@bfcae88ea5e88f46691d34233e4eef963475e9b4
+- Work branch: goal/20261129-optimization-phase3b
+- Baseline commit: f0e5d01c209de899cac6089b9e249a2b6e1a8d0c
+- Starting upstream at start: origin/main@f0e5d01c209de899cac6089b9e249a2b6e1a8d0c
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — Release and dev build profiles, Linux malloc arena cap
-- [done] phase-0002 — Vault hardening: bounded Argon2 costs, zeroized key copies, owner-only temp files
-- [done] phase-0003 — CLI config.toml drift: error_page, @tunnel/@forward export, socks_block_web merge
-- [done] phase-0004 — v2 UI fixes: CA/key usage, tunnel host-key prompt, preset targets, IPC types
-- [done] phase-0005 — conduit-openssh: Linux-only parent thread and stale runtime directory sweep
-- [done] phase-0006 — Release workflow Rust cache
+- [done] phase-0001 — Pin the engine by rev; docs; failover-cooldown test
+- [done] phase-0002 — Engine routing types under the GUI's names
+- [done] phase-0003 — The engine's .bak importer behind import_airswitch_bak
+- [done] phase-0004 — notify-driven external TOML watcher
 
 ## Handoff
-- Current position: completed; accepted by the user 2026-11-28
+- Current position: completed
 - Next role: planner
 - Next action: none
-- Last verified evidence: Gate D → full verification pass (680 Rust, 119 UI, secret_leak_scan, crypto, release config, build)
+- Last verified evidence: Gate D (Full verification exit 0)
 - Blockers: none
 
 ## Review
-- Reviewed by: planner, Claude Code (claude-opus-5-5); re-run from the top after the pause
-- Verification result: pass — full verification command exit 0 (uv form of the release validator); Linux: conduit-openssh clippy + tests in rust:1-bookworm exit 0; the src-tauri glibc malloc branch is byte-identical to rusty-conduit's Linux-verified copy and is left to the CI Linux job (needs WebKitGTK)
-- Diff reviewed: bfcae88..HEAD, read in full (Rust, UI sources, workflow, docs; dist/ checked as reproducible from `npm run build`); 30 non-ledger paths, all within phase Scope: In (dist/ added to phase-0004 after escalation); Goal-ID on every commit, no merges
-- Findings: 3 fixed at Gate D — misplaced doc comment in storage.rs and mid-file `use` in export.rs (phase-0002 fix-up), over-long lines in toml_watcher.rs (phase-0003 fix-up). Open for the user: phase-0004 manual dev-server check (CA delete dialog lists the demo Proxy). Deferred by plan: Windows agent-pipe DACLs; macOS/Windows paths of B-03 beyond the Linux thread gate
+- Reviewed by: planner, Claude Code, 2026-11-29
+- Verification result: pass — Full verification exit 0 at the phase-0004 close (clippy clean; 683 tests; PURE_RUST_CRYPTO_OK; RELEASE_CONFIG_OK; tray check; npm check + test); watcher tests also pass on Linux (Docker, inotify)
+- Diff reviewed: f0e5d01..HEAD: each phase diff read as it landed (phases 1-2 compared file by file with the planner trial); 21 non-ledger paths, all within phase Scope: In; 12 Goal-ID commits, no merges; goal Done-when holds (rev 71d62a7 pin with import; no routing struct in v2_model; no routing conversion in v2_mapping; importer through engine convert; watcher event-driven, with polling only as the no-OS-events fallback)
+- Findings: none open. Fixed during execution: README.md line 10 missing from phase-0001 (executor escalated, planner answered); the approve commit left the previous goal's phase-0005/0006 files (removed in a follow-up commit). Accepted: two benign Cargo.lock edge re-resolutions (tempfile → getrandom 0.3.4). Behavior differences: 3 s failover cooldown also in the GUI (engine M-14, user decision); key order inside a Proxy's routing JSON is alphabetical (values unchanged); importer flattens nested SwitchProfile / VirtualProfile / rule lists, applies B-08 fixes, and uses the engine's warning wording; External TOML link mode reacts to file events instead of polling every 250 ms
 
 ## Log
-- created ledger with 6 phases; replaces the completed ledger 20261127-airswitch-routing-ux (kept in Git history)
-- source plan: rusty-conduit-series/docs/OPTIMIZATION.md, roadmap Phase 1 (items P-01, P-02, B-02, B-03, B-04, B-05, M-05)
-- sibling ledgers with the same Goal ID: rusty-conduit, rusty-conduit-switch, rusty-conduit-ssh, and the rusty-conduit-series workspace
-- user decisions: roadmap Phase 1 only; delegated to agy neon medium via herdr
-- planner decisions: phases 0002, 0003, and 0005 stay with the planner (security, persisted-data migration, process lifecycle); B-03 Windows agent-pipe DACLs are deferred (cannot compile Windows code on this Mac); B-03 `socks_port == 0` is skipped as unreachable (`conduit-runtime/src/tunnel_manager.rs:900-915` always resolves a real port before `OpenSshSupervisor::start`); M-05 `beforeDevCommand`/`beforeBuildCommand` are skipped (`release.yml` builds the frontend in its own step, and `npm run dev` is the browser demo mode); `tauri-cli` stays a pinned `cargo install`, made cheap by `Swatinem/rust-cache` caching `~/.cargo/bin`
-- user approved the goal (Gate A) on 2026-11-28
-- Gate B: isolated branch goal/20261128-optimization-phase1 created from main at baseline bfcae88ea5e88f46691d34233e4eef963475e9b4; user asked to commit only and not start execution yet
-- resumed 2026-11-28 by planner (claude-opus-5-5); evidence: branch and baseline consistent, HEAD = approve commit 0642629, clean tree, validator OK; origin/goal/20261128-optimization-phase1 holds the approve commit, so automated squash is prohibited
-- Gate C: user started execution; executor agy neon medium, fallback claude opus medium while agy is rate-limited
-- delegated phase-0001 to agy (herdr-subagent)
-- phase-0001 escalated (needs-human): all 3 sub-tasks completed and clippy/tests/crypto/diff checks passed, but `python3 scripts/validate-release-config.py` failed with missing PyYAML
-- planner answered phase-0001 escalation: no PyYAML locally → run the validator as `uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py`; Full verification and phase-0006 Verify updated; planner re-ran phase-0001 Verify and closed it; Linux compile deferred to CI
-- phase-0002 done (planner): Argon2 caps enforced in conduit-vault, raw key copies zeroized, temp files 0600 from creation
-- phase-0003 done (planner): error_page accepted, @tunnel/@forward export, migrate at import, socks_block_web merge
-- delegated phase-0004 to agy (herdr-subagent)
-- phase-0004 escalated (needs-human): all 6 sub-tasks and npm ci/check/test/build passed, but npm run build regenerated tracked src-tauri/ui/dist/ which is outside Scope: In and fails the Verify scope check
-- planner answered phase-0004 escalation: src-tauri/ui/dist/ is a tracked build output (DOX) and joins the phase scope; phase-0004 closed with rebuilt dist/
-- planner amended phase-0005 (marker-file guard for the runtime-dir sweep) and began it
-- phase-0005 done (planner): Linux-only ssh parent thread, marker-guarded startup sweep
-- delegated phase-0006 to agy (herdr-subagent)
-- phase-0006 done (executor): added Swatinem/rust-cache@v2 step to .github/workflows/release.yml
-- planner accepted phase-0006 (Verify re-run, diff in scope); Gate D started: full verification passed, scope check clean; paused at the user's request before the full diff read and ## Review
-- resumed after the pause; Gate D re-run from the top; 3 findings fixed as fix-up sub-tasks; Gate D passed; status awaiting-acceptance
-- user accepted 2026-11-28; branch kept unsquashed (published on origin); user asked to squash-merge into main, delete the goal branch, and push
+- created ledger with 4 phases; replaces the completed ledger 20261128-optimization-phase1 (kept in Git history)
+- source plan: rusty-conduit-series/docs/OPTIMIZATION.md roadmap Phase 3b for rusty-conduit-gui (M-02: Serialize routing AST, importer, notify watcher; engine pin)
+- user decisions (2026-11-29): keep the engine's 3 s failover cooldown in the GUI (update the one test that expects an immediate return to the Tunnel); add the AirSwitch color to the engine's ImportedProfile first (goal 20261129-engine-import-color) so the importer swap keeps colors; executor claude --model ornith --effort high
+- planner evidence (scratch trial, engine c2f1f8b): pin only → 679 passed, 1 failed (`failover_chain_falls_through_to_direct_while_the_tunnel_is_down`, the cooldown); with the routing type swap, the JSON-shape test, and the cooldown wait → clippy clean, 680 passed; persisted routing fields across GUI history are all engine fields (strict `deny_unknown_fields` loads every saved config); the frontend sends only typed rule fields
+- planner decisions: the GUI keeps its routing type names as aliases of the engine types (`RoutingRule = RuleConfig`, ...) so call sites stay; `Proxy.routing` gets a `serialize_with` that writes default-valued fields (`rules`, `resolve_dns`, `inherit`, `match_all`, `disabled`) so the frontend's TypeScript types and saved files see the same values (key order inside `routing` becomes alphabetical; values unchanged); `RoutingRule::to_target` becomes the free function `rule_to_target`; never run `cargo fmt` in this repo (it is not rustfmt-formatted and CI does not check formatting); the importer adapter and the watcher are planner-owned (design work)
+- user approved and said go (Gates A-C) on 2026-11-29; engine goal 20261129-engine-import-color merged as 71d62a7 and pushed; CLIs re-pinned to it; planner filled the engine commit into phase-0001; Gate B: branch goal/20261129-optimization-phase3b from main at baseline f0e5d01c209de899cac6089b9e249a2b6e1a8d0c
+- delegated phase-0001 to claude ornith via herdr-subagent
+- removed the previous goal's leftover phase-0005 / phase-0006 files (kept in Git history), missed in the approve commit
+- planner answered phase-0001's escalation (README.md line 10 added to sub-task 4; getrandom lock edge accepted) and returned the phase to the executor
+- phase-0001 done by executor: engine pinned by rev with import feature, Cargo.lock updated, failover cooldown test waits out 3 s, all docs/workflows/DOX updated, Verify block all pass (clippy clean, 680 tests passed)
+- planner accepted phase-0001; dry-ran phase-0002's edits on HEAD (all anchors match); delegated phase-0002 to the same claude ornith session
+- phase-0002 done by executor: conduit-core routing types replaced with engine's `Serialize` types under the GUI's names as aliases, field-by-field conversion deleted, `Proxy.routing` gets `serialize_with` writing default-valued fields, `RoutingRule::to_target` → free `rule_to_target`, new JSON test `proxy_routing_serializes_default_fields_in_full`, Verify block all pass (clippy clean, 680 tests passed)
+- planner accepted phase-0002 and closed the claude session; began phase-0003 (planner-owned; adapter pre-built in a scratch worktree)
+- phase-0003 done (planner): engine importer adapter; began phase-0004
+- phase-0004 done (planner): notify watcher; status in-review
+- Gate D passed — awaiting acceptance
+- user accepted 2026-11-29 and asked to push; squash-merged into main (goal branch never pushed)

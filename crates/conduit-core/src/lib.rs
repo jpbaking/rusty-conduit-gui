@@ -38,7 +38,7 @@ pub use toml_io::{
 pub use v2_mapping::{
     global_filter, proxy_mitm_options, proxy_referenced_forwards, proxy_referenced_targets,
     proxy_referenced_tunnels, proxy_server_options, proxy_to_routing_input,
-    proxy_vault_secret_refs, routing_config, tunnel_forward_filter, tunnel_to_engine_config,
+    proxy_vault_secret_refs, tunnel_forward_filter, tunnel_to_engine_config,
 };
 pub use v2_model::*;
 pub use v2_validate::{

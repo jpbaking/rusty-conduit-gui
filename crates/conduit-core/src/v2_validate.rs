@@ -327,9 +327,10 @@ mod tests {
         ReverseConfig,
     };
     use crate::v2_model::{
-        RouteOneOrMany, RoutingRule, UpstreamPasswordSource, UpstreamProfile,
+        RouteOneOrMany, UpstreamPasswordSource, UpstreamProfile,
     };
     use crate::SecretRef;
+    use crate::rule_to_target;
     use std::net::{IpAddr, Ipv4Addr};
 
     fn hop() -> HopEntry {
@@ -366,7 +367,7 @@ mod tests {
             ..Proxy::default()
         };
         p.routing.default = RouteOneOrMany::One("ssh".into());
-        let mut rule = RoutingRule::to_target(RouteOneOrMany::Many(vec!["corp".into(), "direct".into()]));
+        let mut rule = rule_to_target(RouteOneOrMany::Many(vec!["corp".into(), "direct".into()]));
         rule.host_wildcard = Some(RouteOneOrMany::One("*.corp.example".into()));
         p.routing.rules.push(rule);
         p
@@ -820,7 +821,7 @@ mod tests {
         // Valid @tunnel and @forward targets with zero manual UpstreamProfiles.
         let mut p = Proxy { name: "p".into(), ..Proxy::default() };
         p.routing.default = RouteOneOrMany::One(tunnel_target_name(t.id));
-        let mut rule = RoutingRule::to_target(RouteOneOrMany::One(forward_target_name(t.id, fwd_ok)));
+        let mut rule = rule_to_target(RouteOneOrMany::One(forward_target_name(t.id, fwd_ok)));
         rule.host_wildcard = Some(RouteOneOrMany::One("*.corp.example".into()));
         p.routing.rules.push(rule);
         validate_proxy_with_tunnels(&p, std::slice::from_ref(&t), &[]).unwrap();

@@ -32,7 +32,7 @@ use rusty_conduit_engine::logging::{
 use rusty_conduit_engine::mitm::MitmState;
 use rusty_conduit_engine::router::{ParsedTarget, RouteRequest, Router};
 use rusty_conduit_engine::routing::{
-    Inbound, OneOrMany, ProfileConfig, ProfileType, RoutingConfig, RoutingState, SharedRouting,
+    OneOrMany, ProfileConfig, ProfileType, RoutingConfig, RoutingState, SharedRouting,
     TrafficSnapshot, PROFILE_BLOCK, PROFILE_DIRECT,
 };
 use rusty_conduit_engine::server::{EngineHandlers, ProtocolHandlers, Server, ShutdownReport};
@@ -304,13 +304,6 @@ fn placeholder_passwords(proxy: &Proxy) -> BTreeMap<String, Zeroizing<String>> {
         .into_iter()
         .map(|(name, _)| (name, Zeroizing::new(PLACEHOLDER_PASSWORD.to_string())))
         .collect()
-}
-
-fn engine_inbound(inbound: RouteInbound) -> Inbound {
-    match inbound {
-        RouteInbound::Http => Inbound::Http,
-        RouteInbound::Socks => Inbound::Socks,
-    }
 }
 
 fn invalid(error: impl ToString) -> ProxyError {
@@ -1251,7 +1244,7 @@ impl ProxyManager {
             proxy_to_routing_input(proxy, &placeholder_passwords(proxy), &[]).map_err(invalid)?;
         let router = Router::from_input(&input).map_err(|e| ProxyError::Routing(e.to_string()))?;
         let request = RouteRequest {
-            inbound: engine_inbound(inbound),
+            inbound,
             host: &target.host,
             port: target.port,
             scheme: target.scheme.as_deref(),
@@ -1454,8 +1447,9 @@ mod tests {
     use super::*;
     use conduit_core::{
         GlobalFilterConfig, HopEntry, HostProfile, KnownHostsStore, MitmConfig, RouteOneOrMany,
-        RoutingRule, SecretRef, Tunnel, UpstreamProfile,
+        RoutingRule, SecretRef, Tunnel, UpstreamProfile, rule_to_target,
     };
+    use rusty_conduit_engine::routing::Inbound;
     use conduit_vault::Argon2Params;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1508,7 +1502,7 @@ mod tests {
     }
 
     fn rule(name: &str, wildcard: &str, target: &str) -> RoutingRule {
-        let mut rule = RoutingRule::to_target(RouteOneOrMany::One(target.into()));
+        let mut rule = rule_to_target(RouteOneOrMany::One(target.into()));
         rule.name = Some(name.into());
         rule.host_wildcard = Some(RouteOneOrMany::One(wildcard.into()));
         rule

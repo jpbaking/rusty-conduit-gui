@@ -439,7 +439,7 @@ mod tests {
     use super::*;
     use conduit_core::{
         ListenerConfig, MitmConfig, RouteOneOrMany, RoutingRule, RoutingTablesConfig, SecretRef,
-        Tunnel,
+        Tunnel, rule_to_target,
     };
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -483,7 +483,7 @@ mod tests {
         RoutingRule {
             name: Some("corp-rule".into()),
             host: Some(RouteOneOrMany::One(host.into())),
-            ..RoutingRule::to_target(RouteOneOrMany::One("corp".into()))
+            ..rule_to_target(RouteOneOrMany::One("corp".into()))
         }
     }
 
@@ -844,7 +844,7 @@ mod tests {
         draft.routing.rules.push(RoutingRule {
             name: Some("via-fwd".into()),
             host: Some(RouteOneOrMany::One("app.internal".into())),
-            ..RoutingRule::to_target(RouteOneOrMany::One(format!("@forward:{}:{fwd_id}", t.id)))
+            ..rule_to_target(RouteOneOrMany::One(format!("@forward:{}:{fwd_id}", t.id)))
         });
         draft.routing.default = RouteOneOrMany::One(format!("@tunnel:{}", t.id));
 

@@ -44,10 +44,6 @@ fn enabled_by_default() -> bool {
     true
 }
 
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
 // ---------------------------------------------------------------------------
 // Identifiers.
 // ---------------------------------------------------------------------------
@@ -372,177 +368,87 @@ pub struct UpstreamProfile {
 }
 
 // ---------------------------------------------------------------------------
-// Routing — mirrors `rusty_conduit_engine::routing`, with `Serialize`.
+// Routing — the engine's routing config types under the GUI's historical names.
 // ---------------------------------------------------------------------------
 
-/// Inbound protocol family a rule can match (engine `Inbound`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RouteInbound {
-    Http,
-    Socks,
-}
+pub use rusty_conduit_engine::routing::{
+    HostLevels, Inbound, OneOrMany, PortSpec, RoutingConfig, RoutingTableConfig, RuleConfig, Target,
+};
 
-/// A value written as one item or a list (engine `OneOrMany`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RouteOneOrMany<T> {
-    One(T),
-    Many(Vec<T>),
-}
-
-impl<T> RouteOneOrMany<T> {
-    /// All values as a slice (one element for the single form).
-    pub fn as_slice(&self) -> &[T] {
-        match self {
-            Self::One(v) => std::slice::from_ref(v),
-            Self::Many(v) => v,
-        }
-    }
-}
-
-/// A routing target: one profile name or an ordered failover chain (engine `Target`).
-pub type RouteTarget = RouteOneOrMany<String>;
+/// Inbound protocol family a rule can match (engine [`Inbound`]).
+pub type RouteInbound = Inbound;
+/// A value written as one item or a list (engine [`OneOrMany`]).
+pub type RouteOneOrMany<T> = OneOrMany<T>;
+/// A routing target: one profile name or an ordered failover chain (engine [`Target`]).
+pub type RouteTarget = Target;
+/// One `port` matcher entry: a number or an inclusive range string (engine [`PortSpec`]).
+pub type RoutePortSpec = PortSpec;
+/// `host_levels` matcher (engine [`HostLevels`]).
+pub type RouteHostLevels = HostLevels;
+/// One routing rule (engine [`RuleConfig`]).
+pub type RoutingRule = RuleConfig;
+/// A split `http` / `socks` override table (engine [`RoutingTableConfig`]).
+pub type RoutingTable = RoutingTableConfig;
+/// The unified routing table plus optional split overrides (engine [`RoutingConfig`]).
+pub type RoutingTablesConfig = RoutingConfig;
 
 /// The built-in `direct` profile name.
 const ROUTE_DIRECT: &str = "direct";
 
-fn default_route_target() -> RouteTarget {
-    RouteOneOrMany::One(ROUTE_DIRECT.to_string())
-}
-
-/// One `port` matcher entry: a number or an inclusive range string (engine `PortSpec`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RoutePortSpec {
-    Port(u16),
-    Range(String),
-}
-
-/// `host_levels` matcher (engine `HostLevels`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RouteHostLevels {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<u32>,
-}
-
-/// One routing rule (engine `RuleConfig`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoutingRule {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inbound: Option<RouteInbound>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_wildcard: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_regex: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cidr: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ip: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<RouteOneOrMany<RoutePortSpec>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_levels: Option<RouteHostLevels>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bypass: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub weekday: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub time: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url_wildcard: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url_regex: Option<RouteOneOrMany<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keyword: Option<RouteOneOrMany<String>>,
-    /// Matches unconditionally.
-    #[serde(default)]
-    pub match_all: bool,
-    /// Skips the rule.
-    #[serde(default)]
-    pub disabled: bool,
-    /// Per-rule override of [`RoutingTablesConfig::resolve_dns`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolve_dns: Option<bool>,
-    /// Skip HTTPS MITM interception when this rule matches a `CONNECT` request
-    /// (`rusty-conduit-switch` `[[routing.rules]] bypass_mitm`).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub bypass_mitm: bool,
-    pub target: RouteTarget,
-}
-
-impl RoutingRule {
-    /// A rule with no matchers set, sending traffic to `target`.
-    pub fn to_target(target: RouteTarget) -> Self {
-        Self {
-            name: None,
-            inbound: None,
-            host: None,
-            host_wildcard: None,
-            host_regex: None,
-            cidr: None,
-            ip: None,
-            port: None,
-            host_levels: None,
-            bypass: None,
-            weekday: None,
-            time: None,
-            url_wildcard: None,
-            url_regex: None,
-            keyword: None,
-            match_all: false,
-            disabled: false,
-            resolve_dns: None,
-            bypass_mitm: false,
-            target,
-        }
+/// A rule with no matchers set, sending traffic to `target`.
+pub fn rule_to_target(target: RouteTarget) -> RoutingRule {
+    RuleConfig {
+        name: None,
+        inbound: None,
+        host: None,
+        host_wildcard: None,
+        host_regex: None,
+        cidr: None,
+        ip: None,
+        port: None,
+        host_levels: None,
+        bypass: None,
+        weekday: None,
+        time: None,
+        url_wildcard: None,
+        url_regex: None,
+        keyword: None,
+        match_all: false,
+        disabled: false,
+        resolve_dns: None,
+        bypass_mitm: false,
+        target,
     }
 }
 
-/// A split `http` / `socks` override table (engine `RoutingTableConfig`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoutingTable {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<RouteTarget>,
-    /// Fall back to the unified table when no override rule matches.
-    #[serde(default)]
-    pub inherit: bool,
-    #[serde(default)]
-    pub rules: Vec<RoutingRule>,
-}
+/// Serialize [`Proxy::routing`] with every table's `rules` and `resolve_dns` / `inherit`, and every
+/// rule's `match_all` / `disabled`, written out even at their defaults: the engine omits
+/// default-valued fields, but the frontend and saved `config.json` files expect them present.
+fn serialize_routing_full<S: serde::Serializer>(routing: &RoutingConfig, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    use serde_json::Value;
 
-/// The unified routing table plus optional split overrides (engine `RoutingConfig`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoutingTablesConfig {
-    #[serde(default = "default_route_target")]
-    pub default: RouteTarget,
-    /// Match hostnames against IP/CIDR rules via local DNS (off by default: no DNS leaks).
-    #[serde(default)]
-    pub resolve_dns: bool,
-    #[serde(default)]
-    pub rules: Vec<RoutingRule>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http: Option<RoutingTable>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub socks: Option<RoutingTable>,
-}
-
-impl Default for RoutingTablesConfig {
-    fn default() -> Self {
-        Self {
-            default: default_route_target(),
-            resolve_dns: false,
-            rules: Vec::new(),
-            http: None,
-            socks: None,
+    fn fill_rules(table: &mut serde_json::Map<String, Value>) {
+        if let Value::Array(rules) = table.entry("rules").or_insert_with(|| Value::Array(Vec::new())) {
+            for rule in rules.iter_mut().filter_map(Value::as_object_mut) {
+                rule.entry("match_all").or_insert(Value::Bool(false));
+                rule.entry("disabled").or_insert(Value::Bool(false));
+            }
         }
     }
+
+    let mut value = serde_json::to_value(routing).map_err(S::Error::custom)?;
+    if let Some(top) = value.as_object_mut() {
+        top.entry("resolve_dns").or_insert(Value::Bool(false));
+        fill_rules(top);
+        for key in ["http", "socks"] {
+            if let Some(table) = top.get_mut(key).and_then(Value::as_object_mut) {
+                table.entry("inherit").or_insert(Value::Bool(false));
+                fill_rules(table);
+            }
+        }
+    }
+    value.serialize(serializer)
 }
 
 /// A saved proxy: listeners, upstream profiles, routing, filter, and MITM.
@@ -564,7 +470,7 @@ pub struct Proxy {
     pub network: NetworkConfig,
     #[serde(default)]
     pub profiles: Vec<UpstreamProfile>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_routing_full")]
     pub routing: RoutingTablesConfig,
     #[serde(default)]
     pub filter: GlobalFilterConfig,
@@ -736,6 +642,28 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn proxy_routing_serializes_default_fields_in_full() {
+        let routing = RoutingTablesConfig {
+            rules: vec![rule_to_target(RouteOneOrMany::One("block".into()))],
+            http: Some(RoutingTable::default()),
+            ..RoutingTablesConfig::default()
+        };
+        let proxy = Proxy { routing, ..Proxy::default() };
+        let value = serde_json::to_value(&proxy).unwrap();
+        assert_eq!(
+            value["routing"],
+            json!({
+                "default": "direct",
+                "resolve_dns": false,
+                "rules": [{ "match_all": false, "disabled": false, "target": "block" }],
+                "http": { "inherit": false, "rules": [] }
+            })
+        );
+        let back: Proxy = serde_json::from_value(value).unwrap();
+        assert_eq!(back.routing, proxy.routing);
+    }
+
     fn round_trip<T>(value: &T) -> T
     where
         T: Serialize + for<'de> Deserialize<'de>,
@@ -889,7 +817,7 @@ mod tests {
                 color: None,
             },
         ];
-        let mut rule = RoutingRule::to_target(RouteOneOrMany::Many(vec![
+        let mut rule = rule_to_target(RouteOneOrMany::Many(vec![
             "corp".into(),
             "ssh".into(),
         ]));
@@ -906,7 +834,7 @@ mod tests {
         proxy.routing.socks = Some(RoutingTable {
             default: Some(RouteOneOrMany::One("ssh".into())),
             inherit: true,
-            rules: vec![RoutingRule::to_target(RouteOneOrMany::One("block".into()))],
+            rules: vec![rule_to_target(RouteOneOrMany::One("block".into()))],
         });
         assert_eq!(round_trip(&proxy), proxy);
     }
@@ -1021,19 +949,19 @@ mod tests {
             routing: RoutingTablesConfig {
                 default: RouteOneOrMany::One("ssh".into()),
                 resolve_dns: false,
-                rules: vec![RoutingRule::to_target(RouteOneOrMany::Many(vec![
+                rules: vec![rule_to_target(RouteOneOrMany::Many(vec![
                     "corp".into(),
                     "ssh".into(),
                 ]))],
                 http: Some(RoutingTable {
                     default: Some(RouteOneOrMany::One("ssh".into())),
                     inherit: true,
-                    rules: vec![RoutingRule::to_target(RouteOneOrMany::One("ssh".into()))],
+                    rules: vec![rule_to_target(RouteOneOrMany::One("ssh".into()))],
                 }),
                 socks: Some(RoutingTable {
                     default: Some(RouteOneOrMany::Many(vec!["ssh".into(), "direct".into()])),
                     inherit: false,
-                    rules: vec![RoutingRule::to_target(RouteOneOrMany::One("direct".into()))],
+                    rules: vec![rule_to_target(RouteOneOrMany::One("direct".into()))],
                 }),
             },
             ..Proxy::default()

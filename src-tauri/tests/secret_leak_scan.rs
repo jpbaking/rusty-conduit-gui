@@ -655,7 +655,7 @@ async fn v2_proxies_tunnels_and_upstream_passwords_hold_no_secrets() {
             rules: vec![RoutingRule {
                 name: Some("corp-rule".into()),
                 host: Some(RouteOneOrMany::One("intranet.example".into())),
-                ..RoutingRule::to_target(RouteOneOrMany::One("corp".into()))
+                ..conduit_core::rule_to_target(RouteOneOrMany::One("corp".into()))
             }],
             ..RoutingTablesConfig::default()
         },

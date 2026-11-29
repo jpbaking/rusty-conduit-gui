@@ -16,8 +16,8 @@ members = [
 
 # Shared workspace dependencies so every crate pins identical versions.
 [workspace.dependencies]
-# Library-first proxy engine (U1, pinned via git tag).
-rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", tag = "v0.6.0" }
+# Library-first proxy engine (U1), pinned by commit until the engine's v0.7.0 tag.
+rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", rev = "71d62a7bc14ef1bc7de8d58282e6f7c29efc7192", features = ["import"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -27,6 +27,8 @@ humantime = "2"
 toml = "1.2"
 tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+# conduit-runtime: External TOML link mode follows the linked file with OS file events.
+notify = "6"
 
 # conduit-vault: envelope encryption, key management, and keyring.
 chacha20poly1305 = { version = "0.10", features = ["alloc"] }

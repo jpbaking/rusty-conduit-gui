@@ -15,10 +15,7 @@ use std::str::FromStr;
 use rusty_conduit_engine::logging::{LogFormat, LogLevel};
 use rusty_conduit_engine::mitm::{MitmOptions, UpstreamTlsVerification};
 use rusty_conduit_engine::net::KeepaliveSettings;
-use rusty_conduit_engine::routing::{
-    HostLevels, Inbound, OneOrMany, PortSpec, ProfileConfig, ProfileType, RoutingConfig,
-    RoutingInput, RoutingTableConfig, RuleConfig,
-};
+use rusty_conduit_engine::routing::{ProfileConfig, ProfileType, RoutingInput};
 use rusty_conduit_engine::server::ServerOptions;
 use rusty_conduit_engine::filter::HostFilter;
 use uuid::Uuid;
@@ -27,8 +24,7 @@ use zeroize::Zeroizing;
 use crate::mapping::{host_filter, mitm_bypass_hosts, mitm_upstream_tls, parse_rules};
 use crate::model::SecretRef;
 use crate::v2_model::{
-    GlobalFilterConfig, Proxy, RouteHostLevels, RouteInbound, RouteOneOrMany, RoutePortSpec,
-    RoutingRule, RoutingTable, RoutingTablesConfig, TargetRef, Tunnel, TunnelId, UpstreamKind,
+    GlobalFilterConfig, Proxy, RouteOneOrMany, RoutingTable, TargetRef, Tunnel, TunnelId, UpstreamKind,
     UpstreamPasswordSource, UpstreamProfile,
 };
 use crate::{EngineConfig, MappingError, SshIpVersion};
@@ -268,80 +264,6 @@ pub fn proxy_vault_secret_refs(proxy: &Proxy) -> Vec<(String, SecretRef)> {
         .collect()
 }
 
-fn one_or_many<T: Clone>(v: &RouteOneOrMany<T>) -> OneOrMany<T> {
-    match v {
-        RouteOneOrMany::One(x) => OneOrMany::One(x.clone()),
-        RouteOneOrMany::Many(x) => OneOrMany::Many(x.clone()),
-    }
-}
-
-fn port_spec(p: &RoutePortSpec) -> PortSpec {
-    match p {
-        RoutePortSpec::Port(n) => PortSpec::Port(*n),
-        RoutePortSpec::Range(r) => PortSpec::Range(r.clone()),
-    }
-}
-
-fn inbound(i: RouteInbound) -> Inbound {
-    match i {
-        RouteInbound::Http => Inbound::Http,
-        RouteInbound::Socks => Inbound::Socks,
-    }
-}
-
-fn host_levels(h: RouteHostLevels) -> HostLevels {
-    HostLevels { min: h.min, max: h.max }
-}
-
-/// Convert one stored [`RoutingRule`] into an engine [`RuleConfig`].
-pub(crate) fn rule_config(r: &RoutingRule) -> RuleConfig {
-    let strings = |v: &Option<RouteOneOrMany<String>>| v.as_ref().map(one_or_many);
-    RuleConfig {
-        name: r.name.clone(),
-        inbound: r.inbound.map(inbound),
-        host: strings(&r.host),
-        host_wildcard: strings(&r.host_wildcard),
-        host_regex: strings(&r.host_regex),
-        cidr: strings(&r.cidr),
-        ip: strings(&r.ip),
-        port: r.port.as_ref().map(|p| match p {
-            RouteOneOrMany::One(x) => OneOrMany::One(port_spec(x)),
-            RouteOneOrMany::Many(x) => OneOrMany::Many(x.iter().map(port_spec).collect()),
-        }),
-        host_levels: r.host_levels.map(host_levels),
-        bypass: strings(&r.bypass),
-        weekday: strings(&r.weekday),
-        time: strings(&r.time),
-        url_wildcard: strings(&r.url_wildcard),
-        url_regex: strings(&r.url_regex),
-        keyword: strings(&r.keyword),
-        match_all: r.match_all,
-        disabled: r.disabled,
-        resolve_dns: r.resolve_dns,
-        bypass_mitm: r.bypass_mitm,
-        target: one_or_many(&r.target),
-    }
-}
-
-fn table_config(t: &RoutingTable) -> RoutingTableConfig {
-    RoutingTableConfig {
-        default: t.default.as_ref().map(one_or_many),
-        inherit: t.inherit,
-        rules: t.rules.iter().map(rule_config).collect(),
-    }
-}
-
-/// Convert stored [`RoutingTablesConfig`] into an engine [`RoutingConfig`].
-pub fn routing_config(r: &RoutingTablesConfig) -> RoutingConfig {
-    RoutingConfig {
-        default: one_or_many(&r.default),
-        resolve_dns: r.resolve_dns,
-        rules: r.rules.iter().map(rule_config).collect(),
-        http: r.http.as_ref().map(table_config),
-        socks: r.socks.as_ref().map(table_config),
-    }
-}
-
 /// Convert a Proxy's [`GlobalFilterConfig`] into an engine [`HostFilter`].
 pub fn global_filter(filter: &GlobalFilterConfig) -> Result<Option<HostFilter>, MappingError> {
     Ok(match filter {
@@ -432,7 +354,7 @@ pub(crate) fn build_routing_input(
     listeners.extend_from_slice(extra_listeners);
     Ok(RoutingInput {
         profiles,
-        routing: routing_config(&proxy.routing),
+        routing: proxy.routing.clone(),
         filter: global_filter(&proxy.filter)?,
         mitm_enabled: proxy.mitm.is_some(),
         listeners,
@@ -459,6 +381,8 @@ pub fn proxy_to_routing_input(
 mod tests {
     use super::*;
     use crate::model::{HopEntry, HostProfile, MitmConfig, MitmUpstreamTlsMode, ReverseConfig};
+    use crate::rule_to_target;
+    use crate::v2_model::RoutingTablesConfig;
     use rusty_conduit_engine::filter::FilterRule;
     use std::net::{IpAddr, Ipv4Addr};
     use std::path::PathBuf;
@@ -722,72 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn routing_tables_convert_field_for_field() {
-        let mut rule = RoutingRule::to_target(RouteOneOrMany::Many(vec!["a".into(), "direct".into()]));
-        rule.name = Some("r".into());
-        rule.inbound = Some(RouteInbound::Socks);
-        rule.host = Some(RouteOneOrMany::One("h.example".into()));
-        rule.host_wildcard = Some(RouteOneOrMany::One("*.w.example".into()));
-        rule.host_regex = Some(RouteOneOrMany::One("^x$".into()));
-        rule.cidr = Some(RouteOneOrMany::One("10.0.0.0/8".into()));
-        rule.ip = Some(RouteOneOrMany::One("10.0.0.1".into()));
-        rule.port = Some(RouteOneOrMany::Many(vec![
-            RoutePortSpec::Port(443),
-            RoutePortSpec::Range("8000-8080".into()),
-        ]));
-        rule.host_levels = Some(RouteHostLevels { min: Some(1), max: Some(3) });
-        rule.bypass = Some(RouteOneOrMany::One("b.example".into()));
-        rule.weekday = Some(RouteOneOrMany::One("mon".into()));
-        rule.time = Some(RouteOneOrMany::One("09:00-17:00".into()));
-        rule.url_wildcard = Some(RouteOneOrMany::One("*/x".into()));
-        rule.url_regex = Some(RouteOneOrMany::One("x".into()));
-        rule.keyword = Some(RouteOneOrMany::One("k".into()));
-        rule.match_all = true;
-        rule.disabled = true;
-        rule.resolve_dns = Some(false);
-        let tables = RoutingTablesConfig {
-            default: RouteOneOrMany::One("a".into()),
-            resolve_dns: true,
-            rules: vec![rule],
-            http: Some(RoutingTable {
-                default: Some(RouteOneOrMany::One("block".into())),
-                inherit: true,
-                rules: vec![],
-            }),
-            socks: None,
-        };
-        let cfg = routing_config(&tables);
-        assert_eq!(cfg.default, OneOrMany::One("a".into()));
-        assert!(cfg.resolve_dns);
-        let r = &cfg.rules[0];
-        assert_eq!(r.name.as_deref(), Some("r"));
-        assert_eq!(r.inbound, Some(Inbound::Socks));
-        assert_eq!(r.host, Some(OneOrMany::One("h.example".into())));
-        assert_eq!(r.host_wildcard, Some(OneOrMany::One("*.w.example".into())));
-        assert_eq!(r.host_regex, Some(OneOrMany::One("^x$".into())));
-        assert_eq!(r.cidr, Some(OneOrMany::One("10.0.0.0/8".into())));
-        assert_eq!(r.ip, Some(OneOrMany::One("10.0.0.1".into())));
-        assert_eq!(
-            r.port,
-            Some(OneOrMany::Many(vec![PortSpec::Port(443), PortSpec::Range("8000-8080".into())]))
-        );
-        assert_eq!(r.host_levels, Some(HostLevels { min: Some(1), max: Some(3) }));
-        assert_eq!(r.bypass, Some(OneOrMany::One("b.example".into())));
-        assert_eq!(r.weekday, Some(OneOrMany::One("mon".into())));
-        assert_eq!(r.time, Some(OneOrMany::One("09:00-17:00".into())));
-        assert_eq!(r.url_wildcard, Some(OneOrMany::One("*/x".into())));
-        assert_eq!(r.url_regex, Some(OneOrMany::One("x".into())));
-        assert_eq!(r.keyword, Some(OneOrMany::One("k".into())));
-        assert!(r.match_all && r.disabled);
-        assert_eq!(r.resolve_dns, Some(false));
-        assert_eq!(r.target, OneOrMany::Many(vec!["a".into(), "direct".into()]));
-        let http = cfg.http.as_ref().unwrap();
-        assert_eq!(http.default, Some(OneOrMany::One("block".into())));
-        assert!(http.inherit);
-        assert!(cfg.socks.is_none());
-    }
-
-    #[test]
     fn global_filter_mapping() {
         assert_eq!(global_filter(&GlobalFilterConfig::Off).unwrap(), None);
         assert_eq!(
@@ -880,7 +738,7 @@ mod tests {
         let t1_wire = tunnel_target_name(t1);
         let f1_wire = forward_target_name(t2, f1);
 
-        let mut rule = RoutingRule::to_target(RouteOneOrMany::Many(vec![
+        let mut rule = rule_to_target(RouteOneOrMany::Many(vec![
             f1_wire.clone(),
             "direct".into(),
         ]));

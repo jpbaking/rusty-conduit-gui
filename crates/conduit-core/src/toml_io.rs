@@ -1648,9 +1648,10 @@ pub fn export_cli_toml(
 mod tests {
     use super::*;
     use crate::model::{ForwardDirection, KeyId, MitmCaId, PortForward};
-    use crate::v2_model::{RoutingRule, RoutingTable};
+    use crate::v2_model::{RoutingTable};
     use crate::v2_validate::{validate_proxy, validate_tunnel};
     use crate::SecretRef;
+    use crate::rule_to_target;
 
     const CONDUIT_TOML: &str = r#"
 bind = "0.0.0.0"
@@ -1853,7 +1854,7 @@ inherit = true
     #[test]
     fn toml_io_rusty_conduit_export_refuses_rules_and_non_direct() {
         let mut proxy = direct_proxy();
-        proxy.routing.rules.push(RoutingRule::to_target(RouteOneOrMany::One("block".into())));
+        proxy.routing.rules.push(rule_to_target(RouteOneOrMany::One("block".into())));
         let err = export_rusty_conduit_toml(&proxy).unwrap_err().to_string();
         assert!(err.contains("routing rules") && err.contains("rusty-conduit-switch"), "{err}");
         let mut proxy = direct_proxy();

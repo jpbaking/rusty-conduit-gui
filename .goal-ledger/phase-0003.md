@@ -1,61 +1,42 @@
-# phase-0003 — CLI config.toml drift: error_page, @tunnel/@forward export, socks_block_web merge
+# phase-0003 — The engine's .bak importer behind import_airswitch_bak
 
 - Status: done
 - Owner: planner
 - Depends on: phase-0002
-- Goal: Accept every CLI `config.toml` the three CLIs accept, export v2 Proxies that route through `@tunnel:` / `@forward:` targets, normalize imported Proxies to v2 targets, and keep `socks_block_web` in linked-file mode.
-- Done when: every command in `## Verify` exits 0, including the new round-trip tests in sub-tasks 1-4.
-- Pattern to follow: `crates/conduit-core/src/toml_io.rs:1361-1394` (the existing commented `socks5` placeholder and note for a legacy `UpstreamKind::Tunnel` profile in the Switch exporter); `crates/conduit-core/src/v2_model.rs:628-660` (`TargetRef::parse`)
+- Goal: Re-implement `import_airswitch_bak` as a thin adapter over `rusty_conduit_engine::import::convert`, keeping its signature, `AirSwitchImport`, `ExtractedSecret`, and the GUI's `ImportError` messages, and delete the GUI's own converter.
+- Done when: every command in `## Verify` exits 0; `airswitch_import.rs` no longer parses conditions or profiles itself; tests cover colors, Vault secret extraction (no password left in the Proxy), composite per-scheme profiles, nested SwitchProfile flattening (new), skipped rules surfacing as warnings, and the selection errors.
+- Pattern to follow: `../rusty-conduit-switch/src/import.rs` (`run_import`: the engine's `convert` with `ImportOptions { profile }`), and the CLI TOML import in `crates/conduit-core/src/toml_io.rs` (`import_rusty_conduit_switch_toml`) for mapping engine-shaped profiles onto `UpstreamProfile`
 
 ## Context
-B-04 (1): `ConduitFile`, `SshFile`, and `SwitchFile` are `deny_unknown_fields` and lack `error_page`, so a valid CLI file with `error_page = "..."` is rejected. The app has no custom error page, so import accepts the key and adds the warning `error_page <path> was not imported: the app serves the built-in error page`; export never writes it.
-(2) After `migrate_tunnel_profiles` (`v2_model.rs:700-732`), Proxies route to `@tunnel:<uuid>` / `@forward:<tid>:<fid>` instead of `UpstreamKind::Tunnel` profiles. `export_rusty_conduit_ssh_toml` only recognizes the legacy profile, and the Switch exporter writes the raw synthetic targets, which no CLI accepts. Decision: the SSH exporter accepts a default of exactly one `@tunnel:<uuid>` as well as the legacy profile. The Switch exporter gives every synthetic target a profile name (`tunnel-<tunnel uuid>`; `forward-<forward uuid>`), rewrites routing (default, rules, `http`/`socks` tables) and composite slots to those names, and emits a commented placeholder plus a note for each, like the legacy path does: `socks5 127.0.0.1:1080` for a tunnel, and for a forward a profile of its `proxy_protocol` (`http` or `socks5`) at the forward's `bind:port`, with a note to run `ssh -L <listen>:<dest>` for it.
-`commit_toml_import` (`src-tauri/src/controller/import_export.rs:342-415`) still saves legacy `UpstreamKind::Tunnel` profiles until the next restart; run `conduit_core::migrate_tunnel_profiles(&mut proxy)` after the tunnel-id fix-up and before `upsert_proxy`.
-(3) `merge_external_toml` (`crates/conduit-runtime/src/toml_watcher.rs:154-202`) copies listeners, network, routing, filter, logging, and profiles but drops the file's top-level `socks_block_web`; copy it too and update the doc comment above the function.
+M-02 consumer side; user decision 2026-11-29 to keep colors via the engine's `ImportedProfile::color` (engine goal 20261129-engine-import-color). Profile names are slugs in both importers already. Mapping: each `ImportedProfile` → `UpstreamProfile` (`name` = `key`, kind from `config.kind` including `composite` with `http_proxy` / `https_proxy` / `fallback_proxy` filled per the GUI's composite rules, `color`), with any `config.password` moved into an `ExtractedSecret` and the profile's `password` left `None`; active `ImportedRule`s → `RoutingRule` (same type since phase-0002), skipped ones dropped (the engine already reports them in `warnings`); `default` → `RouteTarget` (one name or a chain); Proxy name = `switch_profile` or `AirSwitch import`. Engine `ImportError` maps onto the GUI enum with the GUI's wording (no CLI `--profile` hint); a `Cycle` variant is added because nested SwitchProfiles are now followed. The GUI's `NoProfiles` error stays (check for `+` keys with the engine's `parse_options` first). Behavior differences to record in the GUI docs: nested SwitchProfile / VirtualProfile / inline rule lists are flattened instead of skipped; B-08 fixes (engine M-17). Never run `cargo fmt` in this repo.
 
 ## Scope
-- In: `crates/conduit-core/src/toml_io.rs`, `crates/conduit-core/src/v2_model.rs` (make `rewrite_target` / `rewrite_table` `pub(crate)` only), `crates/conduit-runtime/src/toml_watcher.rs`, `src-tauri/src/controller/import_export.rs`, `crates/conduit-core/DOX.md`, `docs/` pages that describe TOML import/export notes
-- Out: the CLI repos, `src-tauri/ui/`, `crates/conduit-vault/`
+- In: `crates/conduit-core/src/airswitch_import.rs`, `crates/conduit-core/src/lib.rs` (re-exports), `crates/conduit-core/Cargo.toml` (drop dependencies that become unused), `Cargo.lock`, `crates/conduit-core/DOX.md` (the importer line), `docs/` (the importer section, if any)
+- Out: `src-tauri/ui/`, `crates/conduit-runtime/`, the import call sites in `src-tauri/src/controller/import_export.rs` (their signatures do not change)
 
 ## Sub-tasks
-1. [done] `error_page: Option<PathBuf>` on all three file structs (serde default, `skip_serializing_if = "Option::is_none"`), the import warning, `None` on export; tests importing each CLI's `config.toml` with `error_page` succeed with the warning — done when: `cargo test -p conduit-core --locked toml_io::tests::error_page` passes.
-2. [done] SSH exporter accepts `@tunnel:<uuid>` as the single default target; test: a migrated v2 Proxy (`migrate_tunnel_profiles` applied) exports and re-imports to the same tunnel target and hops — done when: `cargo test -p conduit-core --locked toml_io::tests::ssh_export_v2` passes.
-3. [done] Switch exporter rewrite and placeholders as decided in Context; test: a Proxy with `@tunnel:` in default and a rule, an `@forward:` rule, and a composite slot exports to TOML whose uncommented part contains no `@tunnel:` or `@forward:`, and whose placeholders, once uncommented, import with `import_rusty_conduit_switch_toml` without error — done when: `cargo test -p conduit-core --locked toml_io::tests::switch_export_synthetic` passes.
-4. [done] `migrate_tunnel_profiles` in `commit_toml_import`, plus a controller test that importing a `rusty-conduit-ssh` file saves a Proxy whose default is `@tunnel:<saved tunnel id>` with no `tunnel` profile — done when: `cargo test -p rusty-conduit-gui --locked commit_toml_import` passes.
-5. [done] `socks_block_web` in `merge_external_toml` and its doc comment; extend `merge_keeps_app_fields_and_vaulted_passwords` or add a test with `socks_block_web = true` in the linked file — done when: `cargo test -p conduit-runtime --locked toml_watcher` passes.
-6. [done] Docs pass: update `crates/conduit-core/DOX.md` and any `docs/` text that lists export notes or import warnings (`grep -rn 'placeholder\|error_page\|@tunnel' docs crates/conduit-core/DOX.md`) — done when: the grep output was reviewed and every stale statement fixed, recorded in Evidence.
-7. [done] (planner, Gate D finding) Rewrap the `merge_external_toml` doc comment and the new test line in `toml_watcher.rs` to ≤ 100 columns — done when: `cargo test -p conduit-runtime --locked toml_watcher` passes.
+1. [done] Adapter over `convert` with the mapping above; delete the GUI converter — done when: `cargo build --workspace --locked` succeeds and `grep -c 'fn map_condition\|fn parse_options' crates/conduit-core/src/airswitch_import.rs` prints `0`.
+2. [done] Tests: keep or adapt the existing adapter-level tests (colors, secrets, composite, warnings, selection errors) and add one for nested flattening — done when: `cargo test --locked -p conduit-core airswitch` passes.
+3. [skipped — reason: no conduit-core dependency became unused (base64 is still used by known_hosts_import.rs, serde_json elsewhere); the DOX line was updated with sub-task 1] Drop dependencies that become unused in conduit-core, if any; DOX and docs lines — done when: `cargo clippy --workspace --all-targets --locked -- -D warnings` passes.
 
 ## Verify
 ```sh
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test -p rusty-conduit-gui --test secret_leak_scan --locked
-git diff --exit-code -- src-tauri/ui crates/conduit-vault
+python3 scripts/check-pure-rust-crypto.py
+git diff --exit-code HEAD -- src-tauri/ui crates/conduit-runtime
 ```
 
 ## Escalate when
-- An exported placeholder cannot be made to import cleanly in the Switch importer → stop, set Status: needs-human — reason: paste the TOML and the import error.
-- Running `migrate_tunnel_profiles` at import changes what an existing controller test asserts → stop, set Status: needs-human — reason: name the test.
+- The frontend import flow would need to change (for example a new error the UI must handle) → stop; ask the user.
 
 ## Log
 - (append-only, one line per event)
-- planner begins phase-0003 (planner-owned)
-- sub-task 1: `error_page: Option<PathBuf>` on ConduitFile/SshFile/SwitchFile; `warn_error_page` adds the import warning; exports write `None`
-- sub-task 2: SSH exporter resolves the default via `TargetRef::parse` (`@tunnel:<id>`) or a legacy `tunnel` profile; error text keeps "single `tunnel` profile"
-- sub-task 3: `synthetic_target_names` + `push_placeholder`; Switch export renames `@tunnel:`/`@forward:` to `tunnel-<id>`/`forward-<id>` in routing (toml_io's own `rewrite_routing`, so v2_model.rs was not touched) and composite slots, with placeholders and notes; legacy tunnel placeholder output unchanged (existing test passes)
-- sub-task 4: `migrate_tunnel_profiles` before `upsert_proxy` in `commit_toml_import`; the existing assertion in `ssh_toml_creates_a_tunnel_and_a_proxy_routed_to_it` (legacy Tunnel profile) is exactly the behaviour this sub-task changes, so it now asserts the `@tunnel:` default — not an unexpected test change, so no escalation; new test `commit_toml_import_saves_ssh_proxy_with_a_v2_tunnel_target`
-- sub-task 5: `merge_external_toml` copies `socks_block_web`; doc comment updated; test `merge_takes_socks_block_web_from_the_file`
-- sub-task 6: docs grep reviewed (see Evidence); updated conduit-core DOX Local Contracts and docs/FUTURE-EXPORTER.md table row
-- phase-0003 verified and closed
-
-- Gate D: toml_watcher doc line and new test line exceeded 100 columns; rewrapped (sub-task 7)
+- sub-task 1: `airswitch_import.rs` is a thin adapter over `rusty_conduit_engine::import::convert` (+162 / −617 lines): engine profiles → `UpstreamProfile` (slug names, color, composite parts default to the fallback, fallback to `direct`), passwords → `ExtractedSecret`, skipped rules dropped, Proxy named after the SwitchProfile (or the startup profile); `ImportError` keeps the GUI wording and gains `Cycle`; `NoProfiles` checked first with the engine's `parse_options`; engine warnings reworded where they were CLI-specific (`password moved to the Vault`, `; skipped` instead of `; written commented out`); the adapter warns about every non-FixedProfile it does not import on its own, so nothing is dropped silently
+- sub-task 2: the 7 existing tests kept; 5 pass unchanged, 2 had their warning needles updated to the engine's wording; new test `airswitch_flattens_nested_switch_profiles_and_rejects_cycles`
+- behavior differences (for the release notes): nested SwitchProfile / VirtualProfile / inline rule lists are now flattened instead of skipped; B-08 fixes (engine M-17); warning texts follow the engine's wording
 
 ## Evidence
 - (append-only: command → observed result)
-- `cargo test -p conduit-core --locked toml_io` → 22 passed (incl. `error_page_is_accepted_with_a_warning_and_never_exported`, `ssh_export_v2_tunnel_target_round_trips`, `switch_export_synthetic_targets_become_named_placeholders`, existing `toml_io_switch_export_uses_password_env_and_tunnel_placeholders`)
-- `cargo test -p rusty-conduit-gui --locked --lib import_export` → 8 passed (incl. `commit_toml_import_saves_ssh_proxy_with_a_v2_tunnel_target`)
-- `cargo test -p conduit-runtime --locked toml_watcher` → 5 passed (incl. `merge_takes_socks_block_web_from_the_file`)
-- docs grep `grep -rn 'placeholder\|error_page\|@tunnel' docs crates/conduit-core/DOX.md`: TODO.md:26 and FUTURE-EXPORTER.md (secret placeholders) unaffected; FUTURE-EXPORTER.md:48 updated for synthetic targets; conduit-core DOX gained the error_page and synthetic-target contracts; README.md:16 and RELEASING.md:172 still accurate
-- `cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0; `cargo test --workspace --locked` → 678 passed, 0 failed; secret_leak_scan → 6 passed; `git diff --exit-code -- src-tauri/ui crates/conduit-vault` → exit 0
-- Gate D fix-up: `cargo test -p conduit-runtime --locked toml_watcher` → 5 passed
+- `cargo test -p conduit-core --locked --lib airswitch` → 8 passed
+- clippy exit 0; `cargo test --workspace --locked` → 681 passed; PURE_RUST_CRYPTO_OK; out-of-scope diff → exit 0
