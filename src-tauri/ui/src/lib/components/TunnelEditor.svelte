@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import type {
     SessionProfile,
-    SessionView,
+    ChainEditorView,
     Tunnel,
     TunnelView,
   } from "../types";
@@ -38,7 +38,6 @@
       reverse: edited.reverse,
       port_forwards: edited.port_forwards,
       mitm: edited.mitm,
-      socks_block_web: edited.mitm ? edited.mitm.socks_block_web : tunnel.socks_block_web,
       keepalive: edited.tunnel,
       logging: edited.logging,
       openssh: edited.openssh,
@@ -56,7 +55,7 @@
   }
 
   /** A saved Tunnel with its runtime, in the session view shape. */
-  export function tunnelAsSessionView(view: TunnelView): SessionView {
+  export function tunnelAsSessionView(view: TunnelView): ChainEditorView {
     const { snapshot } = view;
     return {
       profile: tunnelAsSession(view.profile),
@@ -92,6 +91,7 @@
   import OpensshFallbackDialog from "./OpensshFallbackDialog.svelte";
   import PortForwardsTab from "./PortForwardsTab.svelte";
   import ReverseProxyTab from "./ReverseProxyTab.svelte";
+  import SocksBlockWebCard from "./SocksBlockWebCard.svelte";
 
   type TabId = "connection" | "proxy" | "ports" | "filters" | "mitm" | "keepalive" | "advanced";
 
@@ -479,6 +479,10 @@
         <ForwardProxyTab />
       {/key}
       <ReverseProxyTab />
+      <SocksBlockWebCard
+        checked={tunnel.socks_block_web}
+        onToggle={(socks_block_web) => store.updateTunnelDraft((t) => ({ ...t, socks_block_web }))}
+      />
     </div>
 
     {#key store.selectedTunnelId}
@@ -493,20 +497,13 @@
       {#if tunnel.forward.enabled}
         <div class="tab-panel" role="tabpanel" id={panelId("mitm")} aria-labelledby={tabId("mitm")} hidden={activeTab !== "mitm"}>
           <p class="note">
-            HTTPS MITM and SOCKS web blocking here apply only to this tunnel's own Forward listener, not to Proxies routing through this tunnel.
+            HTTPS MITM here applies only to this tunnel's own Forward listener, not to Proxies routing through this tunnel.
           </p>
           <MitmTab
             target={{
               mitm: tunnel.mitm,
-              socksBlockWeb: tunnel.socks_block_web || (tunnel.mitm?.socks_block_web ?? false),
               errors,
               set: (mitm) => store.updateTunnelDraft((t) => ({ ...t, mitm })),
-              setSocksBlockWeb: (socks_block_web) =>
-                store.updateTunnelDraft((t) => ({
-                  ...t,
-                  socks_block_web,
-                  mitm: t.mitm ? { ...t.mitm, socks_block_web } : null,
-                })),
             }}
           />
         </div>

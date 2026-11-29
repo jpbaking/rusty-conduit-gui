@@ -1,10 +1,9 @@
-//! The platform-neutral tray menu, built from Proxy and Tunnel state (plus any legacy v1
-//! sessions) and the vault lock state.
+//! The platform-neutral tray menu, built from Proxy and Tunnel state and the vault lock state.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use conduit_core::{ProxyId, TunnelId};
-use conduit_runtime::{ListenerInfo, ProxyState, SessionSnapshot, SessionState};
+use conduit_runtime::{ListenerInfo, ProxyState, SessionState};
 use uuid::Uuid;
 
 /// Name shown at the top of the tray menu.
@@ -23,20 +22,16 @@ const ROLE_MULTIPLEXED: &str = "multiplexed HTTP/HTTPS + SOCKS4/4a/5";
 /// Something the user picked from the tray menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {
-    StartSession(Uuid),
-    StopSession(Uuid),
-    RestartSession(Uuid),
-    /// `session_id` is the session, Proxy, or Tunnel the URL belongs to.
+    /// `session_id` is the Proxy or Tunnel the URL belongs to.
     CopyHttpUrl {
         session_id: Uuid,
         url: String,
     },
-    /// `session_id` is the session, Proxy, or Tunnel the URL belongs to.
+    /// `session_id` is the Proxy or Tunnel the URL belongs to.
     CopySocksUrl {
         session_id: Uuid,
         url: String,
     },
-    ViewLogs(Uuid),
     StartProxy(ProxyId),
     StopProxy(ProxyId),
     RestartProxy(ProxyId),
@@ -74,7 +69,7 @@ pub enum TrayIconState {
 pub enum TrayHostStatus {
     /// A tray host accepted the icon.
     Online,
-    /// No tray host is available. Sessions keep running and the app uses its window fallback.
+    /// No tray host is available. Proxies and Tunnels keep running and the app uses its window fallback.
     Offline,
     /// The first connection attempt has not finished yet.
     Waiting,
@@ -112,26 +107,6 @@ pub struct TraySubmenu {
     pub entries: Vec<TrayMenuEntry>,
 }
 
-/// One legacy v1 session and its submenu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TraySessionEntry {
-    pub id: Uuid,
-    pub name: String,
-    /// `●` connected, `◐` in progress, `!` needs attention, `○` stopped.
-    pub marker: char,
-    pub status: String,
-    pub http_url: Option<String>,
-    pub socks_url: Option<String>,
-    pub items: Vec<TrayMenuItem>,
-}
-
-impl TraySessionEntry {
-    /// The session's row in the root menu.
-    pub fn label(&self) -> String {
-        format!("{} {} — {}", self.marker, self.name, self.status)
-    }
-}
-
 /// A Proxy as the tray needs to see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyTrayItem {
@@ -165,8 +140,6 @@ pub struct TunnelTrayItem {
 pub struct TrayState {
     pub proxies: Vec<ProxyTrayItem>,
     pub tunnels: Vec<TunnelTrayItem>,
-    /// Legacy v1 sessions, shown in their own section while any exist.
-    pub sessions: Vec<SessionSnapshot>,
     pub vault_locked: bool,
 }
 
@@ -212,9 +185,9 @@ impl TrayTunnelEntry {
 /// Everything a tray backend needs to draw the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuModel {
-    /// `N proxies running · M tunnels need attention` (or the v1 session summary).
+    /// `N proxies running · M tunnels need attention`.
     pub summary: String,
-    /// Running Proxies, connected Tunnels, and connected sessions.
+    /// Running Proxies and connected Tunnels.
     pub connected: usize,
     pub needs_attention: usize,
     pub icon: TrayIconState,
@@ -222,8 +195,6 @@ pub struct TrayMenuModel {
     pub proxies: Vec<TrayProxyEntry>,
     /// The TUNNELS section.
     pub tunnels: Vec<TrayTunnelEntry>,
-    /// Legacy v1 sessions.
-    pub sessions: Vec<TraySessionEntry>,
     /// Start All, Stop All, the conditional Unlock Vault, Open Manage Window, and Quit.
     pub global_items: Vec<TrayMenuItem>,
     pub vault_locked: bool,
@@ -242,7 +213,7 @@ enum Health {
 }
 
 impl Health {
-    fn of_session(state: &SessionState) -> Self {
+    fn of_tunnel(state: &SessionState) -> Self {
         match state {
             SessionState::Connected => Self::Connected,
             SessionState::Stopped => Self::Stopped,
@@ -288,16 +259,7 @@ fn count_label(n: usize, one: &str, many: &str, verb_one: &str, verb_many: &str)
 }
 
 impl TrayMenuModel {
-    /// Builds the menu from legacy v1 sessions only. Session order is preserved.
-    pub fn from_snapshots(snapshots: &[SessionSnapshot], vault_locked: bool) -> Self {
-        Self::from_state(&TrayState {
-            sessions: snapshots.to_vec(),
-            vault_locked,
-            ..TrayState::default()
-        })
-    }
-
-    /// Builds the menu. Proxy, Tunnel, and session order is preserved.
+    /// Builds the menu. Proxy and Tunnel order is preserved.
     pub fn from_state(state: &TrayState) -> Self {
         let vault_locked = state.vault_locked;
         // (health, enabled, terminal) for every item.
@@ -310,10 +272,7 @@ impl TrayMenuModel {
             (Health::of_proxy(&p.state), p.enabled, terminal)
         }));
         all.extend(state.tunnels.iter().map(|t| {
-            (Health::of_session(&t.state), t.enabled, t.state.is_terminal())
-        }));
-        all.extend(state.sessions.iter().map(|s| {
-            (Health::of_session(&s.state), s.enabled, s.state.is_terminal())
+            (Health::of_tunnel(&t.state), t.enabled, t.state.is_terminal())
         }));
 
         let connected = all.iter().filter(|(h, ..)| *h == Health::Connected).count();
@@ -337,25 +296,21 @@ impl TrayMenuModel {
         ));
         global_items.push(TrayMenuItem::new("Quit", TrayAction::Quit));
 
-        let summary = if state.proxies.is_empty() && state.tunnels.is_empty() && !state.sessions.is_empty() {
-            format!("{connected} connected · {needs_attention} needs attention")
-        } else {
-            let running = state
-                .proxies
-                .iter()
-                .filter(|p| matches!(p.state, ProxyState::Running { .. }))
-                .count();
-            let tunnel_attention = state
-                .tunnels
-                .iter()
-                .filter(|t| Health::of_session(&t.state).needs_attention())
-                .count();
-            format!(
-                "{} · {}",
-                count_label(running, "proxy", "proxies", "running", "running"),
-                count_label(tunnel_attention, "tunnel", "tunnels", "needs attention", "need attention"),
-            )
-        };
+        let running = state
+            .proxies
+            .iter()
+            .filter(|p| matches!(p.state, ProxyState::Running { .. }))
+            .count();
+        let tunnel_attention = state
+            .tunnels
+            .iter()
+            .filter(|t| Health::of_tunnel(&t.state).needs_attention())
+            .count();
+        let summary = format!(
+            "{} · {}",
+            count_label(running, "proxy", "proxies", "running", "running"),
+            count_label(tunnel_attention, "tunnel", "tunnels", "needs attention", "need attention"),
+        );
 
         Self {
             summary,
@@ -371,11 +326,6 @@ impl TrayMenuModel {
                 .tunnels
                 .iter()
                 .map(|t| tunnel_entry(t, vault_locked))
-                .collect(),
-            sessions: state
-                .sessions
-                .iter()
-                .map(|s| session_entry(s, vault_locked))
                 .collect(),
             global_items,
             vault_locked,
@@ -478,50 +428,6 @@ fn copy_items(
         ));
     }
     items
-}
-
-fn session_entry(snapshot: &SessionSnapshot, vault_locked: bool) -> TraySessionEntry {
-    let id = snapshot.id;
-    let state = &snapshot.state;
-    // A stopped session's last listeners are no longer bound, so offer no URLs for it.
-    let (http, socks) = if state.is_terminal() {
-        (None, None)
-    } else {
-        (
-            listener_addr(&snapshot.listeners, ROLE_HTTP),
-            listener_addr(&snapshot.listeners, ROLE_SOCKS),
-        )
-    };
-    let http_url = http.map(http_proxy_url);
-    let socks_url = socks.map(socks_proxy_url);
-
-    let mut items = Vec::new();
-    if *state == SessionState::Locked && vault_locked {
-        items.push(TrayMenuItem::new("Unlock Vault…", TrayAction::UnlockVault));
-    } else if state.is_terminal() {
-        items.push(TrayMenuItem::new("Start", TrayAction::StartSession(id)));
-    } else {
-        items.push(TrayMenuItem::new("Stop", TrayAction::StopSession(id)));
-        items.push(TrayMenuItem::new("Restart", TrayAction::RestartSession(id)));
-    }
-    items.extend(copy_items(id, http_url.as_ref(), socks_url.as_ref()));
-    items.push(TrayMenuItem::new("View Logs", TrayAction::ViewLogs(id)));
-    if needs_attention(state) {
-        items.push(TrayMenuItem::new(
-            "Open Manage Window…",
-            TrayAction::OpenManageWindow,
-        ));
-    }
-
-    TraySessionEntry {
-        id,
-        name: snapshot.name.clone(),
-        marker: Health::of_session(state).marker(),
-        status: status_text(state),
-        http_url,
-        socks_url,
-        items,
-    }
 }
 
 /// The `Mode ▸` submenu: the current choice carries a `✓`.
@@ -657,7 +563,7 @@ fn tunnel_entry(tunnel: &TunnelTrayItem, vault_locked: bool) -> TrayTunnelEntry 
     TrayTunnelEntry {
         id,
         name: tunnel.name.clone(),
-        marker: Health::of_session(state).marker(),
+        marker: Health::of_tunnel(state).marker(),
         status,
         items,
     }
@@ -666,26 +572,7 @@ fn tunnel_entry(tunnel: &TunnelTrayItem, vault_locked: bool) -> TrayTunnelEntry 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use conduit_runtime::{HostKeyPrompt, SessionStatsSnapshot};
-
-    fn snap(name: &str, state: SessionState, listeners: &[(&str, &str)]) -> SessionSnapshot {
-        SessionSnapshot {
-            id: Uuid::new_v4(),
-            name: name.into(),
-            enabled: true,
-            state,
-            stats: SessionStatsSnapshot::default(),
-            listeners: listeners
-                .iter()
-                .map(|(role, addr)| ListenerInfo {
-                    role: (*role).into(),
-                    addr: addr.parse().unwrap(),
-                })
-                .collect(),
-            remote_listeners: Vec::new(),
-            port_forwards: Vec::new(),
-        }
-    }
+    use conduit_runtime::HostKeyPrompt;
 
     fn labels(items: &[TrayMenuItem]) -> Vec<&str> {
         items.iter().map(|i| i.label.as_str()).collect()
@@ -698,35 +585,8 @@ mod tests {
         ]
     }
 
-    #[test]
-    fn model_builds_full_connected_session_menu() {
-        let s = snap("Prod Bastion", SessionState::Connected, &both());
-        let id = s.id;
-        let model = TrayMenuModel::from_snapshots(&[s], false);
-        let entry = &model.sessions[0];
-
-        assert_eq!(model.summary, "1 connected · 0 needs attention");
-        assert_eq!(model.icon, TrayIconState::Connected);
-        assert_eq!(entry.label(), "● Prod Bastion — Connected");
-        assert_eq!(
-            labels(&entry.items),
-            [
-                "Stop",
-                "Restart",
-                "Copy HTTP Proxy URL (http://127.0.0.1:3128)",
-                "Copy SOCKS Proxy URL (socks5h://127.0.0.1:1080)",
-                "View Logs",
-            ]
-        );
-        assert_eq!(entry.items[0].action, TrayAction::StopSession(id));
-        assert_eq!(
-            entry.items[3].action,
-            TrayAction::CopySocksUrl {
-                session_id: id,
-                url: "socks5h://127.0.0.1:1080".into()
-            }
-        );
-        assert!(model.quit_needs_confirmation);
+    fn tunnels_model(tunnels: Vec<TunnelTrayItem>, vault_locked: bool) -> TrayMenuModel {
+        TrayMenuModel::from_state(&TrayState { tunnels, vault_locked, ..TrayState::default() })
     }
 
     #[test]
@@ -751,27 +611,23 @@ mod tests {
 
     #[test]
     fn model_multiplexed_listener_serves_both_urls() {
-        let s = snap(
-            "Mux",
-            SessionState::Connected,
-            &[(ROLE_MULTIPLEXED, "127.0.0.1:8080")],
-        );
-        let model = TrayMenuModel::from_snapshots(&[s], false);
-        let entry = &model.sessions[0];
+        let p = proxy("Mux", running(None), &[(ROLE_MULTIPLEXED, "127.0.0.1:8080")]);
+        let model = TrayMenuModel::from_state(&TrayState { proxies: vec![p], ..TrayState::default() });
+        let entry = &model.proxies[0];
         assert_eq!(entry.http_url.as_deref(), Some("http://127.0.0.1:8080"));
         assert_eq!(entry.socks_url.as_deref(), Some("socks5h://127.0.0.1:8080"));
     }
 
     #[test]
     fn model_unlock_vault_only_when_locked() {
-        let unlocked = TrayMenuModel::from_snapshots(&[], false);
+        let unlocked = tunnels_model(Vec::new(), false);
         assert_eq!(
             labels(&unlocked.global_items),
             ["Start All", "Stop All", "Open Manage Window…", "Quit"]
         );
         assert_eq!(unlocked.icon, TrayIconState::Idle);
 
-        let locked = TrayMenuModel::from_snapshots(&[], true);
+        let locked = tunnels_model(Vec::new(), true);
         assert_eq!(
             labels(&locked.global_items),
             [
@@ -786,51 +642,24 @@ mod tests {
     }
 
     #[test]
-    fn model_locked_session_offers_unlock_instead_of_start() {
-        let s = snap("Vaulted", SessionState::Locked, &[]);
-        let model = TrayMenuModel::from_snapshots(std::slice::from_ref(&s), true);
-        assert_eq!(model.needs_attention, 1);
-        assert_eq!(model.icon, TrayIconState::Locked);
-        assert_eq!(model.sessions[0].items[0].action, TrayAction::UnlockVault);
-
-        let after_unlock = TrayMenuModel::from_snapshots(std::slice::from_ref(&s), false);
-        assert_eq!(
-            after_unlock.sessions[0].items[0].action,
-            TrayAction::StartSession(s.id)
-        );
-    }
-
-    #[test]
     fn model_markers_summary_and_icon_priority() {
-        let snapshots = [
-            snap("A", SessionState::Connected, &both()),
-            snap("B", SessionState::Connected, &both()),
-            snap(
-                "C",
-                SessionState::Reconnecting {
-                    attempt: 2,
-                    next_retry_secs: 8,
-                },
-                &[],
-            ),
-            snap(
-                "D",
-                SessionState::NeedsAttention {
-                    reason: "Auth rejected".into(),
-                },
-                &[],
-            ),
-            snap("E", SessionState::Stopped, &[]),
+        let tunnels = vec![
+            tunnel("A", SessionState::Connected, &[]),
+            tunnel("B", SessionState::Connected, &[]),
+            tunnel("C", SessionState::Reconnecting { attempt: 2, next_retry_secs: 8 }, &[]),
+            tunnel("D", SessionState::NeedsAttention { reason: "Auth rejected".into() }, &[]),
+            tunnel("E", SessionState::Stopped, &[]),
         ];
-        let model = TrayMenuModel::from_snapshots(&snapshots, true);
-        let markers: Vec<char> = model.sessions.iter().map(|e| e.marker).collect();
+        let model = tunnels_model(tunnels, true);
+        let markers: Vec<char> = model.tunnels.iter().map(|e| e.marker).collect();
 
         assert_eq!(markers, ['●', '●', '◐', '!', '○']);
-        assert_eq!(model.summary, "2 connected · 1 needs attention");
+        assert_eq!((model.connected, model.needs_attention), (2, 1));
+        assert_eq!(model.summary, "0 proxies running · 1 tunnel needs attention");
         assert_eq!(model.icon, TrayIconState::Attention);
-        assert_eq!(model.sessions[2].status, "Reconnecting (8s)…");
-        assert_eq!(model.sessions[3].status, "Needs attention");
-        assert_eq!(model.sessions[4].status, "Stopped");
+        assert_eq!(model.tunnels[2].status, "Reconnecting (8s)…");
+        assert_eq!(model.tunnels[3].status, "Needs attention");
+        assert_eq!(model.tunnels[4].status, "Stopped");
     }
 
     #[test]
@@ -844,42 +673,29 @@ mod tests {
             sha256: "SHA256:x".into(),
             public_key_openssh: None,
         };
-        let model = TrayMenuModel::from_snapshots(
-            &[snap("K", SessionState::AwaitingHostKey(prompt), &[])],
-            false,
-        );
+        let model = tunnels_model(vec![tunnel("K", SessionState::AwaitingHostKey(prompt), &[])], false);
         assert_eq!(model.icon, TrayIconState::Attention);
-        assert!(model.sessions[0]
+        assert!(model.tunnels[0]
             .items
             .iter()
             .any(|i| i.action == TrayAction::OpenManageWindow));
     }
 
     #[test]
-    fn model_stopped_session_hides_stale_urls() {
-        let s = snap("Old", SessionState::Stopped, &both());
-        let model = TrayMenuModel::from_snapshots(&[s], false);
-        let entry = &model.sessions[0];
-        assert_eq!(entry.http_url, None);
-        assert_eq!(entry.socks_url, None);
-        assert_eq!(labels(&entry.items), ["Start", "View Logs"]);
-        assert!(!model.quit_needs_confirmation);
-    }
-
-    #[test]
-    fn model_start_and_stop_all_track_session_states() {
-        let idle = TrayMenuModel::from_snapshots(&[snap("A", SessionState::Stopped, &[])], false);
+    fn model_start_and_stop_all_track_tunnel_states() {
+        let idle = tunnels_model(vec![tunnel("A", SessionState::Stopped, &[])], false);
         assert!(idle.global_items[0].enabled);
         assert!(!idle.global_items[1].enabled);
+        assert!(!idle.quit_needs_confirmation);
 
-        let running =
-            TrayMenuModel::from_snapshots(&[snap("A", SessionState::Connected, &[])], false);
+        let running = tunnels_model(vec![tunnel("A", SessionState::Connected, &[])], false);
         assert!(!running.global_items[0].enabled);
         assert!(running.global_items[1].enabled);
+        assert!(running.quit_needs_confirmation);
 
-        let mut disabled = snap("A", SessionState::Stopped, &[]);
+        let mut disabled = tunnel("A", SessionState::Stopped, &[]);
         disabled.enabled = false;
-        let only_disabled = TrayMenuModel::from_snapshots(&[disabled], false);
+        let only_disabled = tunnels_model(vec![disabled], false);
         assert!(!only_disabled.global_items[0].enabled, "Start All would start nothing");
     }
 
@@ -1110,7 +926,6 @@ mod tests {
             proxies: vec![proxy("Work", ProxyState::Locked, &[])],
             tunnels: vec![tunnel("Bastion", SessionState::Locked, &[])],
             vault_locked: true,
-            ..TrayState::default()
         });
         assert_eq!(model.icon, TrayIconState::Locked);
         assert_eq!(model.needs_attention, 2);

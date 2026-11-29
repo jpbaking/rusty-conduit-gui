@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 /// The window label. `capabilities/default.json` grants permissions to this label.
 pub const MAIN_WINDOW: &str = "main";
-pub const EVENT_RUNTIME: &str = "runtime-event";
 pub const EVENT_RUNTIME_LAGGED: &str = "runtime-lagged";
 pub const EVENT_TRAY_STATUS: &str = "tray-status";
 pub const EVENT_PROXY_STATE: &str = "proxy-state-changed";

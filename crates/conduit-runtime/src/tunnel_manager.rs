@@ -7,7 +7,7 @@
 //! dialer fails right away with [`DialError::NotConnected`], so an engine `FailoverDialer`
 //! moves on to its next entry.
 //!
-//! The supervisor loop is the one [`crate::SessionManager`] uses, so the same lockout rules
+//! The supervisor loop is the one [`crate::TunnelManager`] uses, so the same lockout rules
 //! hold: bad credentials, a changed host key, a locked vault, and an invalid Tunnel are never
 //! retried automatically.
 
@@ -56,10 +56,10 @@ use crate::backoff::Backoff;
 use crate::events::{EventBus, RuntimeEvent};
 use crate::forward_dialer::TunnelForwardDialer;
 use crate::logs::LogRingBuffer;
-use crate::manager::ManagerConfig;
+use crate::config::ManagerConfig;
 use crate::port_forward::{self, LocalForwards, SharedForwards};
 use crate::reverse::{ReverseForward, ReverseProxy};
-use crate::runner::{
+use crate::supervisor::{
     access_log_config, classify, classify_openssh, classify_reverse, describe, halt_state,
     needs_secrets, probe_store, remote_listener_info, resolve_hops, supervise, supervisor_hops,
     BoxFut, Control, Link, LinkError, SharedListeners, SharedVault, LIVENESS_POLL,
@@ -593,7 +593,7 @@ impl TunnelStack {
         if let Some(m) = &self.mitm {
             handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()), false);
         }
-        if self.cfg.socks_block_web_in_mitm {
+        if self.cfg.socks_block_web {
             handlers = handlers.with_socks_block_web();
         }
         let handlers: Arc<dyn ProtocolHandlers> = Arc::new(handlers);
@@ -1537,7 +1537,7 @@ mod ssh_common;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::testing::{transient, until, Script, ScriptLink};
+    use crate::supervisor::testing::{transient, until, Script, ScriptLink};
     use conduit_core::{AuthMethod, HopEntry, HostProfile, ReverseConfig, SecretRef, TunnelConfig};
     use conduit_vault::Argon2Params;
     use rusty_conduit_engine::upstream::{dial_error, UpstreamStream};

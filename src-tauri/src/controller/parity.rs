@@ -5,16 +5,13 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, TcpListener};
 use std::str::FromStr;
 
-use conduit_core::{ForwardDirection, ProxyId};
+use conduit_core::{ForwardDirection, ProxyId, TunnelId};
 use conduit_openssh::OpenSshBinaryInfo;
 use rusty_conduit_engine::filter::{FilterRule, HostFilter};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::AppController;
 
-/// `kind` of a conflict with another saved session's forward port.
-const CONFLICT_SESSION: &str = "session";
 /// `kind` of a conflict with another saved Proxy's listener.
 const CONFLICT_PROXY: &str = "proxy";
 /// `kind` of a conflict with a Tunnel's local port forward.
@@ -161,19 +158,20 @@ pub fn test_filter_rules(
 }
 
 impl AppController {
-    /// Checks each non-zero port against other saved sessions and the live OS socket table.
-    /// A listener held by `session_id` itself is not a conflict.
+    /// Checks each non-zero port of a Tunnel draft's forward proxy or local forward against
+    /// other saved Tunnels and the live OS socket table. A listener Tunnel `tunnel_id` itself
+    /// holds (saved or while running) is not a conflict.
     pub fn check_port_conflicts(
         &self,
-        session_id: Option<Uuid>,
+        tunnel_id: Option<TunnelId>,
         bind: IpAddr,
         http_port: u16,
         socks_port: u16,
     ) -> PortConflictReport {
         let config = self.config_snapshot();
-        // What this session holds now: its proxy listeners and its bound local forwards.
-        let own_listeners: Vec<std::net::SocketAddr> = session_id
-            .and_then(|id| self.manager().snapshot(id).ok())
+        // What this Tunnel holds now: its proxy listeners and its bound local forwards.
+        let own_listeners: Vec<std::net::SocketAddr> = tunnel_id
+            .and_then(|id| self.tunnels().snapshot(id).ok())
             .map(|snapshot| {
                 let proxies = snapshot.listeners.into_iter().map(|l| l.addr);
                 let forwards = snapshot
@@ -184,49 +182,16 @@ impl AppController {
                 proxies.chain(forwards).collect()
             })
             .unwrap_or_default();
+        let owned = |port: u16, addr: &std::net::SocketAddr| addr.port() == port && binds_overlap(bind, addr.ip());
         let live_tunnel_forwards = self.tunnels().forward_listeners();
         let ports: BTreeSet<u16> = [http_port, socks_port].into_iter().filter(|p| *p != 0).collect();
 
         let mut conflicts = Vec::new();
         for port in ports {
-            for other in config.sessions.iter().filter(|s| Some(s.id) != session_id) {
-                if !binds_overlap(bind, other.forward.bind) {
-                    continue;
-                }
-                // A session whose forward proxy is switched off holds no forward ports.
-                let (other_http, other_socks) = other.forward.effective_ports();
-                let roles = [("HTTP", other_http), ("SOCKS", other_socks)];
-                for (role, _) in roles.iter().filter(|(_, p)| *p == port) {
-                    conflicts.push(PortConflict {
-                        port,
-                        kind: CONFLICT_SESSION,
-                        detail: format!(
-                            "session \"{}\" uses {}:{port} for {role}",
-                            other.name, other.forward.bind
-                        ),
-                    });
-                }
-            }
-            for other in config.sessions.iter().filter(|s| Some(s.id) != session_id) {
-                let forwards = other
-                    .active_forwards_in(ForwardDirection::Local)
-                    .filter(|f| f.port == port && binds_overlap(bind, f.bind));
-                for forward in forwards {
-                    conflicts.push(PortConflict {
-                        port,
-                        kind: CONFLICT_SESSION,
-                        detail: format!(
-                            "session \"{}\" forwards {} to {}",
-                            other.name,
-                            forward.listen(),
-                            forward.destination()
-                        ),
-                    });
-                }
-            }
             let mut reported_tunnel_forward = false;
-            for tunnel in &config.tunnels {
+            for tunnel in config.tunnels.iter().filter(|t| Some(t.id) != tunnel_id) {
                 if binds_overlap(bind, tunnel.forward.bind) {
+                    // A Tunnel whose forward proxy is switched off holds no forward ports.
                     let (tunnel_http, tunnel_socks) = tunnel.forward.effective_ports();
                     let roles = [("HTTP", tunnel_http), ("SOCKS", tunnel_socks)];
                     for (role, _) in roles.iter().filter(|(_, p)| *p == port) {
@@ -241,12 +206,27 @@ impl AppController {
                         });
                     }
                 }
+                let forwards = tunnel
+                    .active_forwards_in(ForwardDirection::Local)
+                    .filter(|f| f.port == port && binds_overlap(bind, f.bind));
+                for forward in forwards {
+                    reported_tunnel_forward = true;
+                    conflicts.push(PortConflict {
+                        port,
+                        kind: CONFLICT_TUNNEL,
+                        detail: format!(
+                            "tunnel \"{}\" forwards {} to {}",
+                            tunnel.name,
+                            forward.listen(),
+                            forward.destination()
+                        ),
+                    });
+                }
             }
             if !reported_tunnel_forward {
-                for addr in live_tunnel_forwards
-                    .iter()
-                    .filter(|addr| addr.port() == port && binds_overlap(bind, addr.ip()))
-                {
+                for addr in live_tunnel_forwards.iter().filter(|addr| {
+                    owned(port, addr) && !own_listeners.iter().any(|own| own == *addr)
+                }) {
                     conflicts.push(PortConflict {
                         port,
                         kind: CONFLICT_TUNNEL,
@@ -254,10 +234,7 @@ impl AppController {
                     });
                 }
             }
-            let owned = own_listeners
-                .iter()
-                .any(|addr| addr.port() == port && binds_overlap(bind, addr.ip()));
-            if owned {
+            if own_listeners.iter().any(|addr| owned(port, addr)) {
                 continue;
             }
             if let Err(error) = TcpListener::bind((bind, port)) {
@@ -377,25 +354,21 @@ impl AppController {
 #[cfg(test)]
 mod tests {
     use super::super::test_support::*;
+    use super::super::tunnels::tests::tunnel;
     use super::*;
+    use uuid::Uuid;
 
     fn rules(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    fn add_session(c: &AppController, name: &str, bind: &str, http: u16, socks: u16) -> Uuid {
-        let mut s = profile(name, 22);
-        s.forward.bind = bind.parse().unwrap();
-        s.forward.http_port = http;
-        s.forward.socks_port = socks;
-        let id = s.id;
-        c.mutate_config(|config| {
-            config.sessions.push(s.clone());
-            Ok(())
-        })
-        .unwrap();
-        c.sync_profiles([s]);
-        id
+    fn add_tunnel(c: &AppController, name: &str, bind: &str, http: u16, socks: u16) -> TunnelId {
+        let mut t = tunnel(name, 22);
+        t.forward.enabled = true;
+        t.forward.bind = bind.parse().unwrap();
+        t.forward.http_port = http;
+        t.forward.socks_port = socks;
+        c.upsert_tunnel(t).unwrap().id
     }
 
     fn free_port() -> u16 {
@@ -405,80 +378,72 @@ mod tests {
     const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
     #[tokio::test]
-    async fn parity_port_conflict_with_other_session_respects_bind_overlap() {
+    async fn parity_port_conflict_with_other_tunnel_respects_bind_overlap() {
         let dir = TempDir::new();
         let c = controller(&dir);
         let port = free_port();
-        add_session(&c, "same", "127.0.0.1", port, 0);
-        add_session(&c, "wildcard", "0.0.0.0", 0, port);
-        add_session(&c, "elsewhere", "127.0.0.2", port, 0);
+        add_tunnel(&c, "same", "127.0.0.1", port, 0);
+        add_tunnel(&c, "wildcard", "0.0.0.0", 0, port);
+        add_tunnel(&c, "elsewhere", "127.0.0.2", port, 0);
 
         let report = c.check_port_conflicts(None, LOOPBACK, port, 0);
         let details: Vec<&str> = report.conflicts.iter().map(|x| x.detail.as_str()).collect();
         assert_eq!(report.conflicts.len(), 2, "{details:?}");
-        assert!(report.conflicts.iter().all(|x| x.kind == "session" && x.port == port));
+        assert!(report.conflicts.iter().all(|x| x.kind == "tunnel" && x.port == port));
         assert!(details.iter().any(|d| d.contains("\"same\"") && d.contains("HTTP")));
         assert!(details.iter().any(|d| d.contains("\"wildcard\"") && d.contains("SOCKS")));
     }
 
     #[tokio::test]
-    async fn parity_port_check_ignores_the_edited_session_and_zero_ports() {
+    async fn parity_port_check_ignores_the_edited_tunnel_and_zero_ports() {
         let dir = TempDir::new();
         let c = controller(&dir);
         let port = free_port();
-        let id = add_session(&c, "self", "127.0.0.1", port, 0);
+        let id = add_tunnel(&c, "self", "127.0.0.1", port, 0);
         assert!(c.check_port_conflicts(Some(id), LOOPBACK, port, 0).conflicts.is_empty());
         assert!(c.check_port_conflicts(None, LOOPBACK, 0, 0).conflicts.is_empty());
     }
 
     #[tokio::test]
-    async fn parity_port_check_sees_other_sessions_local_forwards() {
+    async fn parity_port_check_sees_other_tunnels_local_forwards() {
         let dir = TempDir::new();
         let c = controller(&dir);
         let port = free_port();
-        let mut s = profile("db", 22);
-        s.port_forwards = vec![conduit_core::PortForward {
+        let mut t = tunnel("db", 22);
+        t.port_forwards = vec![conduit_core::PortForward {
             id: Uuid::new_v4(),
             port,
             dest_host: "db.internal".into(),
             dest_port: 5432,
             ..Default::default()
         }];
-        let mut remote = s.port_forwards[0].clone();
+        let mut remote = t.port_forwards[0].clone();
+        remote.id = Uuid::new_v4();
         remote.direction = ForwardDirection::Remote;
         remote.port = free_port();
-        s.port_forwards.push(remote.clone());
-        let id = s.id;
-        c.mutate_config(|config| {
-            config.sessions.push(s.clone());
-            Ok(())
-        })
-        .unwrap();
+        t.port_forwards.push(remote.clone());
+        let id = c.upsert_tunnel(t).unwrap().id;
 
         let report = c.check_port_conflicts(None, LOOPBACK, port, 0);
         assert_eq!(report.conflicts.len(), 1, "{report:?}");
         assert!(report.conflicts[0].detail.contains("forwards 127.0.0.1"));
         // A remote forward listens on the target, not here.
         assert!(c.check_port_conflicts(None, LOOPBACK, remote.port, 0).conflicts.is_empty());
-        // The session's own forwards are not a conflict.
+        // The Tunnel's own forwards are not a conflict.
         assert!(c.check_port_conflicts(Some(id), LOOPBACK, port, 0).conflicts.is_empty());
     }
 
     #[tokio::test]
-    async fn parity_port_check_ignores_a_session_with_forward_switched_off() {
+    async fn parity_port_check_ignores_a_tunnel_with_forward_switched_off() {
         let dir = TempDir::new();
         let c = controller(&dir);
         let port = free_port();
-        let mut off = profile("off", 22);
+        let mut off = tunnel("off", 22);
         off.forward.http_port = port;
         off.forward.enabled = false;
         off.reverse.enabled = true;
         off.reverse.reverse_http_port = 8888;
-        c.mutate_config(|config| {
-            config.sessions.push(off.clone());
-            Ok(())
-        })
-        .unwrap();
+        c.upsert_tunnel(off).unwrap();
         assert!(c.check_port_conflicts(None, LOOPBACK, port, 0).conflicts.is_empty());
     }
 
@@ -494,29 +459,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn parity_running_session_does_not_conflict_with_its_own_listener() {
+    async fn parity_running_tunnel_does_not_conflict_with_its_own_listener() {
         let dir = TempDir::new();
         let c = unlocked(&dir).await;
         let node = spawn_node().await;
-        let mut session = node.session("own");
         let secret = c
             .set_password_secret(None, crate::controller::SecretInput::new(SERVER_PASSWORD))
             .unwrap();
-        session.hops[0].host.auth =
-            vec![conduit_core::AuthMethod::Password { secret: secret.secret_ref }];
-        let port = session.forward.http_port;
-        let id = session.id;
-        c.upsert_session(session).unwrap();
-        c.start_session(id).await.unwrap();
-        let prompt = wait_for_prompt(&c, id).await;
-        c.approve_host_key(id, &prompt.sha256).unwrap();
-        wait_for_state(&c, id, conduit_runtime::SessionState::Connected).await;
+        let port = free_port();
+        let mut t = tunnel("own", node.port);
+        t.forward.enabled = true;
+        t.forward.http_port = port;
+        t.forward.socks_port = 0;
+        t.hops[0].host.auth = vec![conduit_core::AuthMethod::Password { secret: secret.secret_ref }];
+        let id = c.upsert_tunnel(t).unwrap().id;
+        c.start_tunnel(id).await.unwrap();
+        let prompt = wait_for_tunnel_prompt(&c, id).await;
+        c.approve_tunnel_host_key(id, &prompt.sha256).unwrap();
+        wait_for_tunnel_state(&c, id, conduit_runtime::SessionState::Connected).await;
 
         assert!(c.check_port_conflicts(Some(id), LOOPBACK, port, 0).conflicts.is_empty());
         let other = c.check_port_conflicts(None, LOOPBACK, port, 0);
-        assert!(other.conflicts.iter().any(|x| x.kind == "session"));
+        assert!(other.conflicts.iter().any(|x| x.kind == "tunnel"));
         assert!(other.conflicts.iter().any(|x| x.kind == "os_socket"));
-        c.stop_session(id).await.unwrap();
+        c.stop_tunnel(id).await.unwrap();
     }
 
     #[test]

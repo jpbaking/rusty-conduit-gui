@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use conduit_core::{AuthMethod, ForwardConfig, HopEntry, HostProfile, SessionProfile};
+use conduit_core::{AuthMethod, ForwardConfig, HopEntry, HostProfile, SessionProfile, TunnelId};
 use conduit_runtime::{HostKeyPrompt, ManagerConfig, SessionState};
 use conduit_vault::{generate_key, Argon2Params, KeyGenAlgorithm, KeyringBackend, MemoryKeyringBackend};
-use russh::keys::{HashAlg, PublicKey};
 use russh::server::{self, Auth, Server as _};
 use russh::{Channel, ChannelOpenFailure};
 use tokio::io::copy_bidirectional;
@@ -160,31 +159,10 @@ impl server::Handler for TestServer {
 /// A loopback SSH server that accepts [`SERVER_PASSWORD`].
 pub struct Node {
     pub port: u16,
-    pub host_key: PublicKey,
-}
-
-impl Node {
-    pub fn fingerprint(&self) -> String {
-        self.host_key.fingerprint(HashAlg::Sha256).to_string()
-    }
-
-    /// A profile targeting this node with no credentials.
-    pub fn session(&self, name: &str) -> SessionProfile {
-        let mut session = profile(name, self.port);
-        // Bind the proxy to a free port so parallel tests never collide.
-        session.forward.http_port = free_port();
-        session
-    }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 pub async fn spawn_node() -> Node {
     let (host_key, _) = generate_key(KeyGenAlgorithm::Ed25519).unwrap();
-    let public = host_key.public_key().clone();
     let config = Arc::new(server::Config {
         keys: vec![host_key],
         auth_rejection_time: Duration::from_millis(1),
@@ -205,14 +183,14 @@ pub async fn spawn_node() -> Node {
             });
         }
     });
-    Node { port, host_key: public }
+    Node { port }
 }
 
-/// Waits until `id` is asking for a host-key decision.
-pub async fn wait_for_prompt(c: &AppController, id: Uuid) -> HostKeyPrompt {
+/// Waits until Tunnel `id` is asking for a host-key decision.
+pub async fn wait_for_tunnel_prompt(c: &AppController, id: TunnelId) -> HostKeyPrompt {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        let state = c.manager().snapshot(id).unwrap().state;
+        let state = c.tunnels().snapshot(id).unwrap().state;
         if let SessionState::AwaitingHostKey(prompt) = state {
             return prompt;
         }
@@ -224,11 +202,11 @@ pub async fn wait_for_prompt(c: &AppController, id: Uuid) -> HostKeyPrompt {
     }
 }
 
-/// Waits until `id` reaches `wanted`.
-pub async fn wait_for_state(c: &AppController, id: Uuid, wanted: SessionState) {
+/// Waits until Tunnel `id` reaches `wanted`.
+pub async fn wait_for_tunnel_state(c: &AppController, id: TunnelId, wanted: SessionState) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        let state = c.manager().snapshot(id).unwrap().state;
+        let state = c.tunnels().snapshot(id).unwrap().state;
         if state == wanted {
             return;
         }

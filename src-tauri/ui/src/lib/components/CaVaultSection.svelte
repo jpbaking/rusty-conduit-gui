@@ -14,17 +14,17 @@
   let renaming = $state.raw<CaView | null>(null);
   let renameValue = $state("");
   let deleting = $state.raw<CaView | null>(null);
-  let deleteUsage = $state.raw<Usage>({ hosts: [], sessions: [], proxies: [] });
+  let deleteUsage = $state.raw<Usage>({ hosts: [], tunnels: [], proxies: [], library_profiles: [] });
   let usageChanged = $state(false);
   let busy = $state(false);
   let dialogError = $state<string | null>(null);
 
   const ready = $derived(store.vault.initialized && store.vault.unlocked);
   const unsavedUsers = $derived(deleting ? store.draftsUsingCa(deleting.id) : []);
-  /** Sessions and Proxies that hold the CA in memory right now, so deleting it stops them. */
+  /** Tunnels and Proxies that hold the CA in memory right now, so deleting it stops them. */
   const runningIds = $derived(
     new Set([
-      ...store.sessions.filter((s) => isActive(s.runtime.state)).map((s) => s.profile.id),
+      ...store.tunnels.filter((t) => isActive(t.snapshot.state)).map((t) => t.profile.id),
       ...store.proxies
         .filter(
           (p) =>
@@ -38,7 +38,7 @@
 
   const usageLabel = (count: number) => `Used by ${count} ${count === 1 ? "item" : "items"}`;
   const usageNames = (usage: Usage) =>
-    [...usage.sessions, ...(usage.proxies ?? [])].map((ref) => ref.name).join(", ");
+    [...usage.tunnels, ...usage.proxies].map((ref) => ref.name).join(", ");
 
   function selectOnFocus(node: HTMLInputElement) {
     node.focus();
@@ -177,22 +177,22 @@
 {/if}
 
 {#if deleting}
-  {@const affected = deleteUsage.sessions.length + (deleteUsage.proxies ?? []).length}
+  {@const affected = deleteUsage.tunnels.length + deleteUsage.proxies.length}
   <ModalDialog title="Delete CA" onDismiss={() => { if (!busy) deleting = null; }}>
     <p>Delete <strong>{deleting.name}</strong>? This cannot be undone.</p>
     {#if usageChanged}
-      <p class="reason" role="alert">The list of affected sessions changed. Review it before deleting.</p>
+      <p class="reason" role="alert">The list of affected Tunnels and Proxies changed. Review it before deleting.</p>
     {/if}
     {#if affected > 0}
       <p>
-        These sessions and Proxies will have no CA. Running ones are stopped now, and none of them will start
+        These Tunnels and Proxies will have no CA. Running ones are stopped now, and none of them will start
         until you choose another CA or turn MITM off:
       </p>
       <ul class="plain-list">
-        {#each deleteUsage.sessions as ref (ref.id)}
+        {#each deleteUsage.tunnels as ref (ref.id)}
           <li>{ref.name}{#if runningIds.has(ref.id)} <span class="pill busy">running, will be stopped</span>{/if}</li>
         {/each}
-        {#each deleteUsage.proxies ?? [] as ref (ref.id)}
+        {#each deleteUsage.proxies as ref (ref.id)}
           <li>{ref.name} (Proxy){#if runningIds.has(ref.id)} <span class="pill busy">running, will be stopped</span>{/if}</li>
         {/each}
       </ul>

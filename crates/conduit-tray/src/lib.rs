@@ -15,6 +15,6 @@ pub use image::TrayImage;
 pub use linux_ksni::KsniTrayBackend;
 pub use model::{
     http_proxy_url, socks_proxy_url, ProxyTrayItem, TrayAction, TrayHostStatus, TrayIconState,
-    TrayMenuEntry, TrayMenuItem, TrayMenuModel, TrayProxyEntry, TraySessionEntry, TrayState,
+    TrayMenuEntry, TrayMenuItem, TrayMenuModel, TrayProxyEntry, TrayState,
     TraySubmenu, TrayTunnelEntry, TunnelTrayItem, APP_TITLE, PROFILE_DIRECT,
 };

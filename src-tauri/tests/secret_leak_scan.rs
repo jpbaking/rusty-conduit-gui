@@ -1,5 +1,5 @@
-//! Scans everything the app writes or reports for sentinel secrets: exports, session, Proxy, and
-//! Tunnel logs, Route Tester and Test Upstream results, error messages, app data files, and the
+//! Scans everything the app writes or reports for sentinel secrets: exports, Proxy and Tunnel
+//! logs, Route Tester and Test Upstream results, error messages, app data files, and the
 //! generated OpenSSH files.
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -10,8 +10,8 @@ use std::time::Duration;
 use conduit_core::{
     AuthMethod, CliTomlFormat, ForwardConfig, HopEntry, HostKeyLookup, HostKeyRecord, HostProfile, KeyId,
     KeySource, KnownHostsStore, ListenerConfig, MitmCaId, MitmConfig, Proxy, RouteInbound,
-    RouteOneOrMany, RoutingRule, RoutingTablesConfig, SecretRef, SessionProfile, Timestamp, Tunnel,
-    UpstreamKind, UpstreamPasswordSource, UpstreamProfile,
+    RouteOneOrMany, RoutingRule, RoutingTablesConfig, SecretRef, Timestamp, Tunnel, TunnelId,
+    TunnelStartMode, UpstreamKind, UpstreamPasswordSource, UpstreamProfile,
 };
 use conduit_openssh::{write_config, write_known_hosts, ConfigHop, SessionConfig};
 use conduit_runtime::{ManagerConfig, SessionState};
@@ -174,15 +174,15 @@ impl Fixture {
         self.dir.path().join("data")
     }
 
-    /// Saves a session that authenticates with the vault key, then the vault password.
-    fn add_session(&self, name: &str, ssh_port: u16, with_mitm: bool) -> Uuid {
+    /// Saves a Tunnel that authenticates with the vault key, then the vault password.
+    fn add_tunnel(&self, name: &str, ssh_port: u16, with_mitm: bool) -> TunnelId {
         let auth = vec![
             AuthMethod::Key { key: self.key.clone() },
             AuthMethod::Password { secret: self.password.clone() },
         ];
-        let profile = SessionProfile {
-            id: Uuid::new_v4(),
+        let tunnel = Tunnel {
             name: name.into(),
+            start_mode: TunnelStartMode::Manual { autostart: false },
             hops: vec![HopEntry {
                 hop_id: "hop-0".into(),
                 name: "hop-0".into(),
@@ -202,24 +202,24 @@ impl Fixture {
                 ..ForwardConfig::default()
             },
             mitm: with_mitm.then(|| MitmConfig { ca: Some(self.ca.clone()), ..MitmConfig::default() }),
-            ..SessionProfile::default()
+            ..Tunnel::default()
         };
-        self.controller.upsert_session(profile).unwrap().id
+        self.controller.upsert_tunnel(tunnel).unwrap().id
     }
 
-    fn state(&self, id: Uuid) -> SessionState {
+    fn state(&self, id: TunnelId) -> SessionState {
         self.controller
-            .list_sessions()
+            .list_tunnels()
             .unwrap()
             .into_iter()
             .find(|view| view.profile.id == id)
             .unwrap()
-            .runtime
+            .snapshot
             .state
     }
 
-    /// Polls until `pick` accepts the session state.
-    async fn wait_for<T>(&self, id: Uuid, pick: impl Fn(&SessionState) -> Option<T>) -> T {
+    /// Polls until `pick` accepts the Tunnel state.
+    async fn wait_for<T>(&self, id: TunnelId, pick: impl Fn(&SessionState) -> Option<T>) -> T {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let state = self.state(id);
@@ -228,20 +228,20 @@ impl Fixture {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "timed out waiting for a session state"
+                "timed out waiting for a Tunnel state"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
-    /// Scans a session's logs and everything the UI can read about it.
-    fn assert_session_clean(&self, id: Uuid) -> usize {
-        let logs = self.controller.get_session_logs(id, None).unwrap();
+    /// Scans a Tunnel's logs and everything the UI can read about it.
+    fn assert_tunnel_clean(&self, id: TunnelId) -> usize {
+        let logs = self.controller.get_tunnel_logs(id, None).unwrap();
         for line in &logs {
-            assert_clean("session log", line.text.as_bytes(), &self.forbidden);
+            assert_clean("tunnel log", line.text.as_bytes(), &self.forbidden);
         }
-        let views = serde_json::to_vec(&self.controller.list_sessions().unwrap()).unwrap();
-        assert_clean("session list", &views, &self.forbidden);
+        let views = serde_json::to_vec(&self.controller.list_tunnels().unwrap()).unwrap();
+        assert_clean("tunnel list", &views, &self.forbidden);
         let summary = serde_json::to_vec(&self.controller.get_state_summary()).unwrap();
         assert_clean("state summary", &summary, &self.forbidden);
         logs.len()
@@ -362,12 +362,12 @@ async fn spawn_rejecting_server(host_key: Arc<Mutex<PrivateKey>>) -> (u16, JoinH
 #[tokio::test(flavor = "multi_thread")]
 async fn plain_export_and_app_data_hold_no_secrets() {
     let fx = Fixture::new().await;
-    fx.add_session("export", free_port(), true);
+    fx.add_tunnel("export", free_port(), true);
 
     let path = fx.data_dir().join("plain-export.json");
     let summary = fx.controller.export_config(&path, false, None).unwrap();
     assert!(!summary.encrypted);
-    assert_eq!(summary.session_count, 1);
+    assert_eq!(summary.tunnel_count, 1);
     assert_eq!(summary.secret_count, 0);
 
     let text = std::fs::read(&path).unwrap();
@@ -379,7 +379,7 @@ async fn plain_export_and_app_data_hold_no_secrets() {
 #[tokio::test(flavor = "multi_thread")]
 async fn encrypted_export_seals_every_secret() {
     let fx = Fixture::new().await;
-    fx.add_session("export", free_port(), true);
+    fx.add_tunnel("export", free_port(), true);
 
     let path = fx.data_dir().join("encrypted-export.json");
     let summary = fx
@@ -414,23 +414,23 @@ async fn encrypted_export_seals_every_secret() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn session_logs_and_failure_states_hold_no_secrets() {
+async fn tunnel_logs_and_failure_states_hold_no_secrets() {
     let fx = Fixture::new().await;
     let (first_key, _) = generate_key(KeyGenAlgorithm::Ed25519).unwrap();
     let host_key = Arc::new(Mutex::new(first_key));
     let (port, server) = spawn_rejecting_server(Arc::clone(&host_key)).await;
-    let id = fx.add_session("rejected", port, false);
+    let id = fx.add_tunnel("rejected", port, false);
 
     // Rejected credentials, after the first host key is approved.
-    fx.controller.start_session(id).await.unwrap();
+    fx.controller.start_tunnel(id).await.unwrap();
     let sha256 = fx
         .wait_for(id, |state| match state {
             SessionState::AwaitingHostKey(prompt) => Some(prompt.sha256.clone()),
             _ => None,
         })
         .await;
-    fx.assert_session_clean(id);
-    fx.controller.approve_host_key(id, &sha256).unwrap();
+    fx.assert_tunnel_clean(id);
+    fx.controller.approve_tunnel_host_key(id, &sha256).unwrap();
     let auth_reason = fx
         .wait_for(id, |state| match state {
             SessionState::NeedsAttention { reason } | SessionState::Failed { reason } => {
@@ -440,12 +440,12 @@ async fn session_logs_and_failure_states_hold_no_secrets() {
         })
         .await;
     assert_clean("auth failure", auth_reason.as_bytes(), &fx.forbidden);
-    assert!(fx.assert_session_clean(id) > 0, "the failed attempt must be logged");
+    assert!(fx.assert_tunnel_clean(id) > 0, "the failed attempt must be logged");
 
     // The same port now presents a different host key.
-    fx.controller.stop_session(id).await.unwrap();
+    fx.controller.stop_tunnel(id).await.unwrap();
     *host_key.lock().unwrap() = generate_key(KeyGenAlgorithm::Ed25519).unwrap().0;
-    fx.controller.start_session(id).await.unwrap();
+    fx.controller.start_tunnel(id).await.unwrap();
     let changed_reason = fx
         .wait_for(id, |state| match state {
             SessionState::NeedsAttention { reason } | SessionState::Failed { reason }
@@ -457,13 +457,13 @@ async fn session_logs_and_failure_states_hold_no_secrets() {
         })
         .await;
     assert_clean("host key failure", changed_reason.as_bytes(), &fx.forbidden);
-    fx.assert_session_clean(id);
-    fx.controller.stop_session(id).await.unwrap();
+    fx.assert_tunnel_clean(id);
+    fx.controller.stop_tunnel(id).await.unwrap();
 
-    // A MITM session stages its CA from the vault, then fails to log in. Nothing of the CA may
+    // A MITM Tunnel stages its CA from the vault, then fails to log in. Nothing of the CA may
     // show in its logs or state, and the staged file must be gone.
-    let mitm = fx.add_session("mitm", port, true);
-    fx.controller.start_session(mitm).await.unwrap();
+    let mitm = fx.add_tunnel("mitm", port, true);
+    fx.controller.start_tunnel(mitm).await.unwrap();
     let mitm_reason = fx
         .wait_for(mitm, |state| match state {
             SessionState::NeedsAttention { reason } | SessionState::Failed { reason } => {
@@ -473,8 +473,8 @@ async fn session_logs_and_failure_states_hold_no_secrets() {
         })
         .await;
     assert_clean("MITM failure", mitm_reason.as_bytes(), &fx.forbidden);
-    fx.assert_session_clean(mitm);
-    fx.controller.stop_all().await;
+    fx.assert_tunnel_clean(mitm);
+    fx.controller.stop_all_v2().await;
     server.abort();
 
     assert_tree_clean(&fx.data_dir(), &fx.forbidden);

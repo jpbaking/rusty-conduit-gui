@@ -78,7 +78,7 @@
 
   // Only a local forward listens on this computer, so only it can clash with other sessions.
   $effect(() => {
-    const sessionId = ed.selected?.profile.id ?? null;
+    const tunnelId = ed.selected?.profile.id ?? null;
     const { enabled, bind, port } = forward;
     conflicts = [];
     checkError = null;
@@ -87,7 +87,7 @@
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const report = await api.checkPortConflicts(sessionId, bind, port, 0);
+        const report = await api.checkPortConflicts(tunnelId, bind, port, 0);
         if (!cancelled) conflicts = report.conflicts;
       } catch (error) {
         if (!cancelled) checkError = errorMessage(error);

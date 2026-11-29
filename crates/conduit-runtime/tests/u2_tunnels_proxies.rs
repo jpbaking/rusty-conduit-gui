@@ -82,7 +82,7 @@ fn loopback(port: u16) -> SocketAddr {
 }
 
 /// Below the OS ephemeral ranges, so a `:0` bind by a parallel test never takes a port
-/// reserved here (same scheme as `e2e_runtime.rs`).
+/// reserved here (same scheme as `e2e_tunnels.rs`).
 const TEST_PORT_BASE: u32 = 30_000;
 const TEST_PORT_SPAN: u32 = 2_700;
 

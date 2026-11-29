@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use conduit_tray::{KsniTrayBackend, TrayBackend, TrayHostStatus, TrayMenuModel};
+use conduit_tray::{KsniTrayBackend, TrayBackend, TrayHostStatus, TrayMenuModel, TrayState};
 
 #[test]
 fn ksni_without_dbus_reports_offline_and_shuts_down() {
@@ -14,7 +14,7 @@ fn ksni_without_dbus_reports_offline_and_shuts_down() {
         "unix:path=/nonexistent/conduit-tray-test-bus",
     );
 
-    let backend = KsniTrayBackend::spawn(TrayMenuModel::from_snapshots(&[], false), None).unwrap();
+    let backend = KsniTrayBackend::spawn(TrayMenuModel::from_state(&TrayState::default()), None).unwrap();
     let mut actions = backend.subscribe_actions();
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -24,7 +24,7 @@ fn ksni_without_dbus_reports_offline_and_shuts_down() {
     assert_eq!(backend.host_status(), TrayHostStatus::Offline);
 
     backend
-        .update(TrayMenuModel::from_snapshots(&[], true))
+        .update(TrayMenuModel::from_state(&TrayState { vault_locked: true, ..TrayState::default() }))
         .unwrap();
     backend.shutdown();
 

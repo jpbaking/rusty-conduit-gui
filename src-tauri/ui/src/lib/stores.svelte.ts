@@ -1,12 +1,10 @@
 // Reactive application state. Holds metadata only: no secret ever enters this store.
 
 import { api, errorMessage, subscribeShellEvents, subscribeV2Events } from "./api";
-import { authRefs, blankHost, profileRefs } from "./chain";
-import { isActive } from "./format";
+import { authRefs, blankHost } from "./chain";
 import {
   hostErrors,
   proxyErrors,
-  sessionErrors,
   tunnelErrors,
   tunnelTarget,
   type FieldErrors,
@@ -14,7 +12,6 @@ import {
 import type {
   AuthMethod,
   CaView,
-  ChainTestResult,
   CloseChoice,
   HopEntry,
   HostKeyEntry,
@@ -33,7 +30,6 @@ import type {
   ProxyView,
   RouteInbound,
   RouteTestResult,
-  RuntimeEvent,
   Tunnel,
   TunnelChainTestResult,
   TunnelEvent,
@@ -42,9 +38,6 @@ import type {
   TunnelView,
   UpstreamProbeResult,
   UpstreamProfile,
-  SessionProfile,
-  SessionSnapshot,
-  SessionView,
   UiEvent,
   Usage,
   Uuid,
@@ -53,7 +46,7 @@ import type {
 
 /**
  * The sidebar's active section. `proxy`, `tunnel`, `profileLibrary`, and `vault` are the v2
- * sections; `sessions` and `keys` stay until the v2 components replace the v1 ones.
+ * sections; `keys` remains until the v2 components replace the v1 ones.
  */
 export type NavView =
   | "proxy"
@@ -63,17 +56,15 @@ export type NavView =
   | "vault"
   | "settings"
   | "about"
-  | "sessions"
   | "keys";
 
 /** A starting point offered by the New Proxy wizard. */
 export type ProxyPreset = "direct" | "tunnel" | "switch";
 
-/** What the log drawer shows. Proxy, Tunnel, and session ids never collide (all UUIDs). */
+/** What the log drawer shows. Proxy and Tunnel ids never collide (all UUIDs). */
 export type LogTarget =
   | { kind: "proxy"; id: ProxyId }
-  | { kind: "tunnel"; id: TunnelId }
-  | { kind: "session"; id: Uuid };
+  | { kind: "tunnel"; id: TunnelId };
 
 /** The outcome of the latest Proxy save, for the `gen #N · hot-reloaded` header. */
 export interface ProxySaveNote {
@@ -96,41 +87,66 @@ export interface ProxyQuickAction {
 export type ClosePrompt = "close" | "quit";
 
 export interface PendingHostKey {
-  sessionId: Uuid;
-  sessionName: string;
+  tunnelId: TunnelId;
+  tunnelName: string;
   prompt: HostKeyPrompt;
-  /** `session`: a running session waits for the answer. `test`: Test Chain stopped at the key. */
-  source: "session" | "test";
+  /** `tunnel`: a running tunnel waits for the answer. `test`: Test Chain stopped at the key. */
+  source: "tunnel" | "test";
 }
 
-/** The id of a session that has not been saved yet. The backend assigns a real one. */
+/** The id of a draft Tunnel or Proxy that has not been saved yet. The backend assigns a real one. */
 export const NEW_SESSION_ID: Uuid = "00000000-0000-0000-0000-000000000000";
 
 const NIL_HOST_ID: Uuid = NEW_SESSION_ID;
 const POLL_INTERVAL_MS = 2_000;
 
-type StateChangedEvent = Extract<RuntimeEvent, { event: "state_changed" }>;
 type V2Event = { kind: "proxy"; event: ProxyEvent } | { kind: "tunnel"; event: TunnelEvent };
 
 const DEFAULT_LOGGING = { level: "INFO", format: "text", http_access_log: null, socks_log: null };
 
 function blankTunnel(): Tunnel {
-  const session = blankProfile();
   return {
     id: NEW_SESSION_ID,
     name: "New tunnel",
     enabled: true,
     start_mode: "linked",
-    engine: session.engine,
+    engine: "Russh",
     hops: [],
-    forward: { ...session.forward, enabled: false, http_port: 0, socks_port: 0 },
-    reverse: session.reverse,
+    forward: {
+      enabled: false,
+      bind: "127.0.0.1",
+      http_port: 0,
+      socks_port: 0,
+      max_connections: 4096,
+      allow: [],
+      block: [],
+    },
+    reverse: {
+      enabled: false,
+      reverse_bind: "127.0.0.1",
+      reverse_http_port: 0,
+      reverse_socks_port: 0,
+      reverse_max_connections: null,
+      reverse_allow: [],
+      reverse_block: [],
+    },
     port_forwards: [],
     mitm: null,
     socks_block_web: false,
-    keepalive: session.tunnel,
+    keepalive: {
+      ip_version: "4",
+      server_alive_interval: 15,
+      server_alive_count_max: 3,
+      tcp_keepalive: 60,
+      tcp_keepalive_interval: 10,
+      tcp_keepalive_retries: 5,
+      no_reconnect: false,
+      reconnect_initial_delay: 1,
+      reconnect_max_delay: 30,
+      startup_timeout: 30,
+    },
     logging: { ...DEFAULT_LOGGING },
-    openssh: session.openssh,
+    openssh: { ssh_bin: "ssh", ssh_socks_bind: "127.0.0.1", ssh_socks_port: 0, extra_args: [] },
   };
 }
 
@@ -190,54 +206,6 @@ export function applyProxyEvent(snapshot: ProxySnapshot, event: ProxyEvent): Pro
   }
 }
 
-function blankProfile(): SessionProfile {
-  return {
-    id: NEW_SESSION_ID,
-    name: "New session",
-    autostart: false,
-    enabled: true,
-    engine: "Russh",
-    hops: [],
-    forward: {
-      enabled: true,
-      bind: "127.0.0.1",
-      http_port: 3128,
-      socks_port: 1080,
-      max_connections: 4096,
-      allow: [],
-      block: [],
-    },
-    reverse: {
-      enabled: false,
-      reverse_bind: "127.0.0.1",
-      reverse_http_port: 0,
-      reverse_socks_port: 0,
-      reverse_max_connections: null,
-      reverse_allow: [],
-      reverse_block: [],
-    },
-    port_forwards: [],
-    mitm: null,
-    tunnel: {
-      ip_version: "4",
-      server_alive_interval: 15,
-      server_alive_count_max: 3,
-      tcp_keepalive: 60,
-      tcp_keepalive_interval: 10,
-      tcp_keepalive_retries: 5,
-      no_reconnect: false,
-      reconnect_initial_delay: 1,
-      reconnect_max_delay: 30,
-      startup_timeout: 30,
-    },
-    logging: { level: "INFO", format: "text", http_access_log: null, socks_log: null },
-    openssh: { ssh_bin: "ssh", ssh_socks_bind: "127.0.0.1", ssh_socks_port: 0, extra_args: [] },
-  };
-}
-
-const sameProfile = (a: SessionProfile, b: SessionProfile) =>
-  JSON.stringify(a) === JSON.stringify(b);
-
 const usesKey = (auth: AuthMethod[], id: KeyId) =>
   auth.some((method) => typeof method === "object" && "Key" in method && method.Key.key === id);
 
@@ -248,7 +216,6 @@ const hopUsesKey = (hop: HopEntry, id: KeyId) => usesKey(hop.host.auth, id);
 
 class AppStore {
   // Backend data. Replaced whole, so `$state.raw` avoids deep proxies and IPC clone problems.
-  sessions = $state.raw<SessionView[]>([]);
   hosts = $state.raw<HostProfile[]>([]);
   presets = $state.raw<ForwardPreset[]>([]);
   keys = $state.raw<KeyView[]>([]);
@@ -262,12 +229,8 @@ class AppStore {
   vaultKnown = $state(false);
 
   // Navigation and selection.
-  view = $state<NavView>("sessions");
-  selectedId = $state<Uuid | null>(null);
+  view = $state<NavView>("proxy");
   search = $state("");
-  /** Unsaved edits by session id, so switching sessions does not lose them. */
-  drafts = $state.raw<Record<Uuid, SessionProfile>>({});
-  selectedHopId = $state<string | null>(null);
   /** The host profile being created or edited. */
   hostDraft = $state.raw<HostProfile | null>(null);
   savingHost = $state(false);
@@ -301,39 +264,6 @@ class AppStore {
   logsOpen = $state(false);
   notice = $state<string | null>(null);
   migrationNotice = $state<MigrationNoticePayload | null>(null);
-
-  // Header actions.
-  saving = $state(false);
-  toggling = $state(false);
-  testing = $state(false);
-  chainResult = $state.raw<ChainTestResult | null>(null);
-
-  filteredSessions = $derived.by(() => {
-    const query = this.search.trim().toLowerCase();
-    if (!query) return this.sessions;
-    return this.sessions.filter(({ profile }) =>
-      [profile.name, ...profile.hops.map((hop) => hop.host.host)].some((text) =>
-        text.toLowerCase().includes(query),
-      ),
-    );
-  });
-
-  selected = $derived(this.sessions.find((s) => s.profile.id === this.selectedId) ?? null);
-
-  /** The profile being edited: unsaved changes if there are any, otherwise the saved one. */
-  draft = $derived.by<SessionProfile | null>(() => {
-    if (this.selectedId === null) return null;
-    return this.drafts[this.selectedId] ?? this.selected?.profile ?? null;
-  });
-
-  /** The hop open in the editor. Falls back to the first hop if the choice no longer exists. */
-  selectedHop = $derived.by<HopEntry | null>(() => {
-    const hops = this.draft?.hops ?? [];
-    return hops.find((hop) => hop.hop_id === this.selectedHopId) ?? hops[0] ?? null;
-  });
-
-  draftErrors = $derived<FieldErrors>(this.draft ? sessionErrors(this.draft) : {});
-  draftValid = $derived(Object.keys(this.draftErrors).length === 0);
 
   hostDraftErrors = $derived.by<FieldErrors>(() => {
     if (!this.hostDraft) return {};
@@ -374,19 +304,6 @@ class AppStore {
     this.loaded && this.vaultKnown && this.unlockRequested && !this.vault.unlocked,
   );
 
-  isNew = $derived(this.selectedId === NEW_SESSION_ID);
-  dirty = $derived(this.selectedId !== null && this.selectedId in this.drafts);
-  selectedActive = $derived(this.selected ? isActive(this.selected.runtime.state) : false);
-
-  /** The selected session's host-key prompt if it has one, otherwise the first waiting. */
-  pendingHostKey = $derived.by<PendingHostKey | null>(() => {
-    const waiting = this.sessions.filter((s) => s.runtime.state.state === "awaiting_host_key");
-    const session = waiting.find((s) => s.profile.id === this.selectedId) ?? waiting[0];
-    if (!session || session.runtime.state.state !== "awaiting_host_key") return null;
-    const { state: _state, ...prompt } = session.runtime.state;
-    return { sessionId: session.profile.id, sessionName: session.profile.name, prompt, source: "session" };
-  });
-
   /** An unknown key the latest Test Chain run stopped at, until the user trusts or rejects it. */
   testHostKey = $state.raw<PendingHostKey | null>(null);
 
@@ -395,7 +312,6 @@ class AppStore {
   #started = false;
   #snapshotsInFlight = 0;
   /** Events received while a snapshot was loading. They may be newer than that snapshot. */
-  #eventsDuringSnapshot: StateChangedEvent[] = [];
   #v2EventsDuringSnapshot: V2Event[] = [];
   /** Password records no longer used by an edit. Deleted once nothing saved refers to them. */
   #orphanedSecrets = new Set<string>();
@@ -436,9 +352,8 @@ class AppStore {
   async refresh(): Promise<boolean> {
     this.#snapshotsInFlight += 1;
     try {
-      const [sessions, hosts, presets, keys, cas, vault, pins, proxies, tunnels, library] =
+      const [hosts, presets, keys, cas, vault, pins, proxies, tunnels, library] =
         await Promise.all([
-          api.listSessions(),
           api.listHosts(),
           api.listForwardPresets(),
           api.listKeys(),
@@ -453,14 +368,12 @@ class AppStore {
       this.tunnels = tunnels;
       this.profileLibrary = library;
       this.#reconcileV2Selection();
-      this.sessions = sessions;
       this.hosts = hosts;
       this.presets = presets;
       this.keys = keys;
       this.cas = cas;
       this.setVault(vault);
       this.pins = pins;
-      this.#reconcileSelection();
       return true;
     } catch (error) {
       this.notice = errorMessage(error);
@@ -505,7 +418,7 @@ class AppStore {
 
   /** Names of unsaved edits that would lose this key if it is deleted. */
   draftsUsingKey(id: KeyId): string[] {
-    const names = Object.values(this.drafts)
+    const names = Object.values(this.tunnelDrafts)
       .filter((profile) => profile.hops.some((hop) => hopUsesKey(hop, id)))
       .map((profile) => profile.name);
     if (this.hostDraft && usesKey(this.hostDraft.auth, id)) names.push(this.hostDraft.name);
@@ -520,19 +433,9 @@ class AppStore {
     const first = await api.deleteKey(id);
     if (!first.deleted) {
       const seen = new Set(
-        [
-          ...confirmed.hosts,
-          ...confirmed.sessions,
-          ...(confirmed.tunnels ?? []),
-          ...(confirmed.proxies ?? []),
-        ].map((ref) => ref.id),
+        [...confirmed.hosts, ...confirmed.tunnels, ...confirmed.proxies].map((ref) => ref.id),
       );
-      const current = [
-        ...first.usage.hosts,
-        ...first.usage.sessions,
-        ...(first.usage.tunnels ?? []),
-        ...(first.usage.proxies ?? []),
-      ];
+      const current = [...first.usage.hosts, ...first.usage.tunnels, ...first.usage.proxies];
       if (current.some((ref) => !seen.has(ref.id))) return first.usage;
       const forced = await api.deleteKey(id, true);
       if (!forced.deleted) return forced.usage;
@@ -554,31 +457,31 @@ class AppStore {
 
   /** Names of unsaved edits whose MITM uses this CA. */
   draftsUsingCa(id: MitmCaId): string[] {
-    return [...Object.values(this.drafts), ...Object.values(this.proxyDrafts)]
+    return [...Object.values(this.tunnelDrafts), ...Object.values(this.proxyDrafts)]
       .filter((profile) => profile.mitm?.ca === id)
       .map((profile) => profile.name);
   }
 
   /**
-   * Deletes a CA the user confirmed, with the same contract as {@link deleteKey}. Sessions that
-   * used it keep MITM on with no CA, so they cannot start until another is chosen.
+   * Deletes a CA the user confirmed, with the same contract as {@link deleteKey}. Proxies and
+   * Tunnels that used it keep MITM on with no CA, so they cannot start until another is chosen.
    */
   async deleteMitmCa(id: MitmCaId, confirmed: Usage): Promise<Usage | null> {
     const first = await api.deleteMitmCa(id);
     if (!first.deleted) {
       const seen = new Set(
-        [...confirmed.sessions, ...(confirmed.proxies ?? [])].map((ref) => ref.id),
+        [...confirmed.tunnels, ...confirmed.proxies].map((ref) => ref.id),
       );
-      const current = [...first.usage.sessions, ...(first.usage.proxies ?? [])];
+      const current = [...first.usage.tunnels, ...first.usage.proxies];
       if (current.some((ref) => !seen.has(ref.id))) return first.usage;
       const forced = await api.deleteMitmCa(id, true);
       if (!forced.deleted) return forced.usage;
     }
-    const drafts = Object.entries(this.drafts).map(([key, profile]) => [
+    const drafts = Object.entries(this.tunnelDrafts).map(([key, profile]) => [
       key,
       profile.mitm?.ca === id ? { ...profile, mitm: { ...profile.mitm, ca: null } } : profile,
     ]);
-    this.drafts = Object.fromEntries(drafts);
+    this.tunnelDrafts = Object.fromEntries(drafts);
     const proxyDrafts = Object.entries(this.proxyDrafts).map(([key, profile]) => [
       key,
       profile.mitm?.ca === id ? { ...profile, mitm: { ...profile.mitm, ca: null } } : profile,
@@ -597,10 +500,8 @@ class AppStore {
       const summary = await api.getStateSummary();
       this.setVault(summary.vault);
       needsReload =
-        summary.session_count !== this.sessions.length ||
         summary.host_count !== this.hosts.length ||
         summary.key_count !== this.keys.length;
-      this.#mergeRuntime(summary.sessions);
       const [proxies, tunnels] = await Promise.all([api.listProxies(), api.listTunnels()]);
       needsReload ||=
         proxies.length !== this.proxies.length || tunnels.length !== this.tunnels.length;
@@ -611,15 +512,6 @@ class AppStore {
       this.#finishSnapshot();
     }
     if (needsReload) await this.refresh();
-  }
-
-  handleRuntimeEvent(event: RuntimeEvent): void {
-    if (event.event === "known_hosts_changed") {
-      void this.refresh();
-      return;
-    }
-    if (this.#snapshotsInFlight > 0) this.#eventsDuringSnapshot.push(event);
-    this.#applyStateChange(event);
   }
 
   handleUiEvent(event: UiEvent): void {
@@ -666,121 +558,6 @@ class AppStore {
     setTimeout(() => document.getElementById("settings-presets")?.scrollIntoView({ block: "start" }));
   }
 
-  selectSession(id: Uuid): void {
-    this.selectedId = id;
-    this.view = "sessions";
-    this.chainResult = null;
-  }
-
-  newSession(): void {
-    if (!(NEW_SESSION_ID in this.drafts)) {
-      this.drafts = { ...this.drafts, [NEW_SESSION_ID]: blankProfile() };
-    }
-    this.selectSession(NEW_SESSION_ID);
-  }
-
-  /** Saves a copy of a saved session and opens it. Unsaved edits to the original are not copied. */
-  async duplicateSession(id: Uuid): Promise<void> {
-    try {
-      const copy = await api.duplicateSession(id);
-      await this.refresh();
-      this.selectSession(copy.id);
-    } catch (error) {
-      this.notice = errorMessage(error);
-    }
-  }
-
-  /** Stops and deletes a saved session, then frees the saved passwords nothing else uses. */
-  async deleteSession(id: Uuid): Promise<void> {
-    const session = this.sessions.find((s) => s.profile.id === id);
-    if (!session) return;
-    try {
-      await api.deleteSession(id);
-      const draft = this.drafts[id];
-      this.#dropDraft(id);
-      [...profileRefs(session.profile), ...(draft ? profileRefs(draft) : [])].forEach((ref) =>
-        this.#orphanedSecrets.add(ref),
-      );
-      if (this.selectedId === id) this.chainResult = null;
-      await this.refresh();
-      await this.#deleteOrphanedSecrets();
-    } catch (error) {
-      this.notice = errorMessage(error);
-    }
-  }
-
-  /**
-   * Includes or leaves out a saved session from Start All and autostart. Saved right away, and
-   * carried into any unsaved edits so saving them later does not undo it.
-   */
-  async setSessionEnabled(id: Uuid, enabled: boolean): Promise<void> {
-    const session = this.sessions.find((s) => s.profile.id === id);
-    if (!session) return;
-    try {
-      await api.upsertSession({ ...session.profile, enabled });
-      const draft = this.drafts[id];
-      if (draft) this.drafts = { ...this.drafts, [id]: { ...draft, enabled } };
-      await this.refresh();
-      const latest = this.drafts[id];
-      const saved = this.sessions.find((s) => s.profile.id === id)?.profile;
-      if (latest && saved && sameProfile(saved, latest)) this.#dropDraft(id);
-    } catch (error) {
-      this.notice = errorMessage(error);
-    }
-  }
-
-  /** Throws away the unsaved new session. */
-  async discardNewSession(): Promise<void> {
-    const draft = this.drafts[NEW_SESSION_ID];
-    if (!draft) return;
-    this.#dropDraft(NEW_SESSION_ID);
-    profileRefs(draft).forEach((ref) => this.#orphanedSecrets.add(ref));
-    if (this.selectedId === NEW_SESSION_ID) this.selectedId = this.sessions[0]?.profile.id ?? null;
-    await this.#deleteOrphanedSecrets();
-  }
-
-  /** Applies an edit to the selected session. Undoing every change clears the draft. */
-  updateDraft(edit: (profile: SessionProfile) => SessionProfile): void {
-    const id = this.selectedId;
-    const current = this.draft;
-    if (id === null || !current) return;
-    const next = edit(current);
-    if (next.hops !== current.hops) this.chainResult = null;
-    this.#noteDroppedSecrets(profileRefs(current), profileRefs(next));
-    const saved = this.selected?.profile;
-    if (saved && sameProfile(saved, next)) {
-      this.#dropDraft(id);
-    } else {
-      this.drafts = { ...this.drafts, [id]: next };
-    }
-  }
-
-  async save(): Promise<void> {
-    const id = this.selectedId;
-    const profile = this.draft;
-    if (id === null || !profile || !this.dirty || this.saving || !this.draftValid) return;
-    this.saving = true;
-    try {
-      const saved = await api.upsertSession(profile);
-      // Edits typed while the save was running stay as a draft under the saved id.
-      const latest = this.drafts[id];
-      this.#dropDraft(id);
-      if (latest && latest !== profile) {
-        this.drafts = { ...this.drafts, [saved.id]: { ...latest, id: saved.id } };
-      }
-      if (this.selectedId === id) this.selectedId = saved.id;
-      this.sessions = this.sessions.map((s) =>
-        s.profile.id === saved.id ? { ...s, profile: saved } : s,
-      );
-      await this.refresh();
-      await this.#deleteOrphanedSecrets();
-    } catch (error) {
-      this.notice = errorMessage(error);
-    } finally {
-      this.saving = false;
-    }
-  }
-
   pinFor(hop: HopEntry): HostKeyEntry | null {
     return (
       this.pins.find(
@@ -813,7 +590,6 @@ class AppStore {
     }
   }
 
-  /** Saves a hop of the saved session as a reusable host and links the hop to it. */
   /** Saves a forward preset. Returns the saved preset, or `null` after showing the error. */
   async saveForwardPreset(preset: ForwardPreset): Promise<ForwardPreset | null> {
     try {
@@ -840,19 +616,6 @@ class AppStore {
       this.presets = await api.restoreForwardPresets();
     } catch (error) {
       this.notice = errorMessage(error);
-    }
-  }
-
-  async promoteHop(hopId: string, name: string): Promise<boolean> {
-    const session = this.selected;
-    if (!session || this.dirty) return false;
-    try {
-      await api.promoteHopToHost(session.profile.id, hopId, name);
-      await this.refresh();
-      return true;
-    } catch (error) {
-      this.notice = errorMessage(error);
-      return false;
     }
   }
 
@@ -917,8 +680,8 @@ class AppStore {
   }
 
   #mapDraftHops(edit: (hop: HopEntry) => HopEntry): void {
-    this.drafts = Object.fromEntries(
-      Object.entries(this.drafts).map(([id, profile]) => [
+    this.tunnelDrafts = Object.fromEntries(
+      Object.entries(this.tunnelDrafts).map(([id, profile]) => [
         id,
         { ...profile, hops: profile.hops.map(edit) },
       ]),
@@ -933,7 +696,6 @@ class AppStore {
   /** Never forces: the backend refuses to delete a secret that saved config still uses. */
   async #deleteOrphanedSecrets(): Promise<void> {
     const inDrafts = new Set([
-      ...Object.values(this.drafts).flatMap(profileRefs),
       ...authRefs(this.hostDraft?.auth ?? []),
       ...Object.values(this.proxyDrafts).flatMap(proxySecretRefs),
       ...Object.values(this.tunnelDrafts).flatMap((t) => t.hops.flatMap((hop) => authRefs(hop.host.auth))),
@@ -949,55 +711,15 @@ class AppStore {
     }
   }
 
-  async toggleSelected(): Promise<void> {
-    const session = this.selected;
-    if (!session || this.toggling) return;
-    const id = session.profile.id;
-    const stopping = isActive(session.runtime.state);
-    this.toggling = true;
-    try {
-      await (stopping ? api.stopSession(id) : api.startSession(id));
-      await this.pollRuntime();
-    } catch (error) {
-      this.notice = errorMessage(error);
-    } finally {
-      this.toggling = false;
-    }
-  }
-
-  async testSelected(): Promise<void> {
-    const session = this.selected;
-    if (!session || this.testing) return;
-    const id = session.profile.id;
-    this.testing = true;
-    this.chainResult = null;
-    this.testHostKey = null;
-    try {
-      const result = await api.testChain(id);
-      if (this.selectedId !== id) return;
-      this.chainResult = result;
-      const prompt = result.hops.find((hop) => hop.host_key)?.host_key;
-      if (prompt) {
-        this.testHostKey = { sessionId: id, sessionName: session.profile.name, prompt, source: "test" };
-      }
-    } catch (error) {
-      this.notice = errorMessage(error);
-    } finally {
-      this.testing = false;
-    }
-  }
-
   /** Pins the key Test Chain stopped at, then tests again so the next hop gets checked. */
   async trustTestedHostKey(sha256: string): Promise<void> {
     const pending = this.testHostKey;
     if (!pending) return;
-    await api.trustTestedHostKey(pending.sessionId, sha256);
+    await api.trustTestedHostKey(pending.tunnelId, sha256);
     this.testHostKey = null;
     await this.refresh();
-    if (this.selectedTunnelId === pending.sessionId) {
-      await this.testTunnelChain(pending.sessionId);
-    } else if (this.selectedId === pending.sessionId) {
-      await this.testSelected();
+    if (this.selectedTunnelId === pending.tunnelId) {
+      await this.testTunnelChain(pending.tunnelId);
     }
   }
 
@@ -1010,7 +732,7 @@ class AppStore {
   // v2: Proxies, Tunnels, and the Profile Library.
   // -------------------------------------------------------------------------------------------
 
-  /** Opens the log drawer for a Proxy, Tunnel, or legacy session id, whichever matches. */
+  /** Opens the log drawer for a Proxy or Tunnel id, whichever matches. */
   openLogsFor(id: Uuid): void {
     if (this.proxies.some((p) => p.profile.id === id)) {
       this.selectProxy(id);
@@ -1018,9 +740,6 @@ class AppStore {
     } else if (this.tunnels.some((t) => t.profile.id === id)) {
       this.selectTunnel(id);
       this.logTarget = { kind: "tunnel", id };
-    } else if (this.sessions.some((s) => s.profile.id === id)) {
-      this.selectSession(id);
-      this.logTarget = { kind: "session", id };
     } else {
       return;
     }
@@ -1346,7 +1065,7 @@ class AppStore {
       const first = await api.deleteTunnel(id);
       if (!first.deleted) {
         const seen = new Set((confirmed?.proxies ?? []).map((ref) => ref.id));
-        if (!confirmed || (first.usage.proxies ?? []).some((ref) => !seen.has(ref.id))) return first.usage;
+        if (!confirmed || first.usage.proxies.some((ref) => !seen.has(ref.id))) return first.usage;
         const forced = await api.deleteTunnel(id, true);
         if (!forced.deleted) return forced.usage;
       }
@@ -1465,8 +1184,8 @@ class AppStore {
         this.tunnelChainResult = result;
         const prompt = result.hops.find((hop) => hop.host_key)?.host_key;
         if (prompt) {
-          const sessionName = this.tunnels.find((t) => t.profile.id === id)?.profile.name ?? "Tunnel";
-          this.testHostKey = { sessionId: id, sessionName, prompt, source: "test" };
+          const tunnelName = this.tunnels.find((t) => t.profile.id === id)?.profile.name ?? "Tunnel";
+          this.testHostKey = { tunnelId: id, tunnelName, prompt, source: "test" };
         }
       }
       return result;
@@ -1554,52 +1273,14 @@ class AppStore {
     }
   }
 
-  #dropDraft(id: Uuid): void {
-    const { [id]: _dropped, ...rest } = this.drafts;
-    this.drafts = rest;
-  }
-
   #finishSnapshot(): void {
     this.#snapshotsInFlight -= 1;
     // Replay so a snapshot read before these events cannot leave an older state on screen.
-    this.#eventsDuringSnapshot.forEach((event) => this.#applyStateChange(event));
     this.#v2EventsDuringSnapshot.forEach((item) =>
       item.kind === "proxy" ? this.#applyProxyEvent(item.event) : this.#applyTunnelEvent(item.event),
     );
     if (this.#snapshotsInFlight === 0) {
-      this.#eventsDuringSnapshot = [];
       this.#v2EventsDuringSnapshot = [];
-    }
-  }
-
-  #applyStateChange(event: StateChangedEvent): void {
-    if (!this.sessions.some((s) => s.profile.id === event.session_id)) return;
-    this.sessions = this.sessions.map((s) =>
-      s.profile.id === event.session_id
-        ? { ...s, runtime: { ...s.runtime, state: event.state } }
-        : s,
-    );
-  }
-
-  #mergeRuntime(snapshots: SessionSnapshot[]): void {
-    const byId = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
-    this.sessions = this.sessions.map((s) => {
-      const runtime = byId.get(s.profile.id);
-      return runtime ? { ...s, runtime } : s;
-    });
-  }
-
-  #reconcileSelection(): void {
-    const ids = new Set(this.sessions.map((s) => s.profile.id));
-    const kept = Object.entries(this.drafts).filter(
-      ([id]) => id === NEW_SESSION_ID || ids.has(id),
-    );
-    if (kept.length !== Object.keys(this.drafts).length) {
-      this.drafts = Object.fromEntries(kept);
-    }
-    if (this.selectedId === NEW_SESSION_ID && NEW_SESSION_ID in this.drafts) return;
-    if (this.selectedId === null || !ids.has(this.selectedId)) {
-      this.selectedId = this.sessions[0]?.profile.id ?? null;
     }
   }
 }
@@ -1627,7 +1308,6 @@ function subscribeShellListeners(store: AppStore) {
       store.trayAvailable = tray_available;
       if (tray_available) store.trayBannerDismissed = false;
     },
-    onRuntimeEvent: (event) => store.handleRuntimeEvent(event),
     onRuntimeLagged: () => void store.refresh(),
     onUiEvent: (event) => store.handleUiEvent(event),
   });

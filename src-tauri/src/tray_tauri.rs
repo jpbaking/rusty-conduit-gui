@@ -68,7 +68,7 @@ impl<R: Runtime> MenuBuild<'_, R> {
         menu.append(&self.label(&format!("{APP_TITLE} — {}", model.summary))?)?;
         menu.append(&PredefinedMenuItem::separator(self.app)?)?;
 
-        if model.proxies.is_empty() && model.tunnels.is_empty() && model.sessions.is_empty() {
+        if model.proxies.is_empty() && model.tunnels.is_empty() {
             menu.append(&self.label("No proxies or tunnels")?)?;
         }
         if !model.proxies.is_empty() {
@@ -82,12 +82,6 @@ impl<R: Runtime> MenuBuild<'_, R> {
             for tunnel in &model.tunnels {
                 menu.append(&self.flat_submenu(&tunnel.label(), &tunnel.items)?)?;
             }
-        }
-        if !model.sessions.is_empty() && !(model.proxies.is_empty() && model.tunnels.is_empty()) {
-            menu.append(&self.label("SESSIONS")?)?;
-        }
-        for session in &model.sessions {
-            menu.append(&self.flat_submenu(&session.label(), &session.items)?)?;
         }
 
         menu.append(&PredefinedMenuItem::separator(self.app)?)?;

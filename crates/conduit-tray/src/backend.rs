@@ -155,16 +155,17 @@ impl TrayBackend for MockTrayBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::TrayState;
     use tokio::sync::mpsc::error::TryRecvError;
 
     #[test]
     fn backend_stores_latest_model() {
         let backend = MockTrayBackend::default();
         backend
-            .update(TrayMenuModel::from_snapshots(&[], false))
+            .update(TrayMenuModel::from_state(&TrayState::default()))
             .unwrap();
         backend
-            .update(TrayMenuModel::from_snapshots(&[], true))
+            .update(TrayMenuModel::from_state(&TrayState { vault_locked: true, ..TrayState::default() }))
             .unwrap();
         assert_eq!(backend.update_count(), 2);
         assert!(backend.last_model().unwrap().vault_locked);
@@ -208,7 +209,7 @@ mod tests {
         assert_eq!(backend.host_status(), TrayHostStatus::Offline);
         // The menu keeps tracking state so it is current if a host appears later.
         backend
-            .update(TrayMenuModel::from_snapshots(&[], true))
+            .update(TrayMenuModel::from_state(&TrayState { vault_locked: true, ..TrayState::default() }))
             .unwrap();
 
         backend.set_host_status(TrayHostStatus::Online);

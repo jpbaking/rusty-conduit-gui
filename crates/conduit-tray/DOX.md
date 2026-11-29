@@ -17,7 +17,7 @@ Owns everything under `crates/conduit-tray/`. Inherits all root DOX rules and ad
 - `cargo test -p conduit-tray` — `tests/ksni_headless.rs` must stay alone in its test binary because it changes a process-wide environment variable.
 
 ## Feature Map
-- **Tray menu model** — builds the menu from Proxy, Tunnel, legacy session, and vault state. Start: `src/model.rs`.
+- **Tray menu model** — builds the menu from Proxy, Tunnel, and vault state. Start: `src/model.rs`.
 - **Backend interface** — platform-neutral `TrayBackend` trait, mock backend, and tray image. Start: `src/backend.rs`. Files: `src/image.rs`, `src/lib.rs`.
 - **Linux `ksni` tray** — D-Bus StatusNotifierItem backend on its own thread. Start: `src/linux_ksni.rs`. Files: `tests/ksni_headless.rs`.
 

@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { AuthMethod, HopEntry, HopTestResult, SessionProfile } from "./types.ts";
-import { authRefs, blankHost, hopBadge, hopRole, hopTitle, moved, profileRefs } from "./chain.ts";
+import { authRefs, blankHost, hopBadge, hopRole, hopTitle, moved } from "./chain.ts";
 
 function hop(name: string, host: string, auth: AuthMethod[] = []): HopEntry {
   return {
@@ -50,7 +50,6 @@ function profile(hops: HopEntry[], ca: string | null): SessionProfile {
             ca,
             cert_ttl: 3600,
             cert_cache_max_entries: 0,
-            socks_block_web: false,
             upstream_tls_mode: "strict",
             insecure_hosts: [],
             bypass_hosts: [],
@@ -145,21 +144,5 @@ describe("authRefs", () => {
     ];
     assert.deepEqual(authRefs(auth), ["secret-1", "secret-2"]);
     assert.deepEqual(authRefs([]), []);
-  });
-});
-
-describe("profileRefs", () => {
-  const hops = [
-    hop("jump", "jump.example", [{ Password: { secret: "secret-1" } }]),
-    hop("target", "target.example", [{ Key: { key: "key-1" } }, { Password: { secret: "secret-2" } }]),
-  ];
-
-  test("collects every hop's secrets but not the MITM CA, which the vault lists itself", () => {
-    assert.deepEqual(profileRefs(profile(hops, "ca-1")), ["secret-1", "secret-2"]);
-  });
-
-  test("handles a session without MITM", () => {
-    assert.deepEqual(profileRefs(profile(hops, null)), ["secret-1", "secret-2"]);
-    assert.deepEqual(profileRefs(profile([], null)), []);
   });
 });

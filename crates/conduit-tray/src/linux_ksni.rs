@@ -112,7 +112,7 @@ fn build_menu(model: &TrayMenuModel) -> Vec<MenuItem<ConduitTray>> {
         MenuItem::Separator,
     ];
 
-    if model.proxies.is_empty() && model.tunnels.is_empty() && model.sessions.is_empty() {
+    if model.proxies.is_empty() && model.tunnels.is_empty() {
         menu.push(label_item("No proxies or tunnels"));
     }
     if !model.proxies.is_empty() {
@@ -132,15 +132,6 @@ fn build_menu(model: &TrayMenuModel) -> Vec<MenuItem<ConduitTray>> {
                 tunnel.items.iter().map(standard_item).collect(),
             ));
         }
-    }
-    if !model.sessions.is_empty() && !(model.proxies.is_empty() && model.tunnels.is_empty()) {
-        menu.push(label_item("SESSIONS"));
-    }
-    for session in &model.sessions {
-        menu.push(submenu(
-            &session.label(),
-            session.items.iter().map(standard_item).collect(),
-        ));
     }
 
     menu.push(MenuItem::Separator);
@@ -369,23 +360,23 @@ impl Drop for KsniTrayBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use conduit_runtime::{ListenerInfo, SessionSnapshot, SessionState, SessionStatsSnapshot};
-    use uuid::Uuid;
+    use crate::model::{TrayState, TunnelTrayItem};
+    use conduit_core::TunnelId;
+    use conduit_runtime::{ListenerInfo, SessionState};
 
-    fn session(name: &str) -> SessionSnapshot {
-        SessionSnapshot {
-            id: Uuid::new_v4(),
+    fn tunnel(name: &str) -> TunnelTrayItem {
+        TunnelTrayItem {
+            id: TunnelId::new(),
             name: name.into(),
             enabled: true,
             state: SessionState::Connected,
-            stats: SessionStatsSnapshot::default(),
-            listeners: vec![ListenerInfo {
-                role: "SOCKS4/4a/5".into(),
-                addr: "127.0.0.1:1080".parse().unwrap(),
-            }],
-            remote_listeners: Vec::new(),
-            port_forwards: Vec::new(),
+            linked: false,
+            linked_to: Vec::new(),
         }
+    }
+
+    fn tunnels_model(tunnels: Vec<TunnelTrayItem>, vault_locked: bool) -> TrayMenuModel {
+        TrayMenuModel::from_state(&TrayState { tunnels, vault_locked, ..TrayState::default() })
     }
 
     fn tray(model: TrayMenuModel) -> ConduitTray {
@@ -400,7 +391,7 @@ mod tests {
 
     #[test]
     fn ksni_logo_replaces_theme_icons_and_attention_uses_a_warning() {
-        let model = TrayMenuModel::from_snapshots(&[session("a")], false);
+        let model = tunnels_model(vec![tunnel("a")], false);
         let plain = tray(model.clone());
         assert_eq!(plain.icon_name(), "network-transmit-receive");
         assert!(plain.icon_pixmap().is_empty());
@@ -425,15 +416,16 @@ mod tests {
 
     #[test]
     fn ksni_menu_matches_model_layout() {
-        let model = TrayMenuModel::from_snapshots(&[session("prod_eu")], true);
+        let model = tunnels_model(vec![tunnel("prod_eu")], true);
         let menu = build_menu(&model);
         let labels: Vec<&str> = menu.iter().map(label).collect();
 
         assert_eq!(
             labels,
             [
-                "Rusty Conduit GUI — 1 connected · 0 needs attention",
+                "Rusty Conduit GUI — 0 proxies running · 0 tunnels need attention",
                 "",
+                "TUNNELS",
                 "● prod__eu — Connected",
                 "",
                 "Start All",
@@ -448,34 +440,34 @@ mod tests {
 
     #[test]
     fn ksni_menu_click_dispatches_action() {
-        let snapshot = session("prod");
-        let id = snapshot.id;
-        let model = TrayMenuModel::from_snapshots(&[snapshot], false);
+        let prod = tunnel("prod");
+        let id = prod.id;
+        let model = tunnels_model(vec![prod], false);
         let menu = build_menu(&model);
         let mut tray = tray(model);
         let mut actions = tray.dispatcher.subscribe();
 
-        let MenuItem::SubMenu(submenu) = &menu[2] else {
-            panic!("expected a session submenu");
+        let MenuItem::SubMenu(submenu) = &menu[3] else {
+            panic!("expected a tunnel submenu");
         };
         let MenuItem::Standard(stop) = &submenu.submenu[0] else {
             panic!("expected a Stop item");
         };
         (stop.activate)(&mut tray);
 
-        assert_eq!(actions.try_recv().unwrap(), TrayAction::StopSession(id));
+        assert_eq!(actions.try_recv().unwrap(), TrayAction::StopTunnel(id));
     }
 
     #[test]
     fn ksni_empty_menu_shows_placeholder() {
-        let menu = build_menu(&TrayMenuModel::from_snapshots(&[], false));
+        let menu = build_menu(&tunnels_model(Vec::new(), false));
         assert_eq!(label(&menu[2]), "No proxies or tunnels");
     }
 
     #[test]
     fn ksni_menu_nests_mode_submenu_inside_proxy() {
-        use crate::model::{ProxyTrayItem, TrayState, TunnelTrayItem};
-        use conduit_core::{ProxyId, TunnelId};
+        use crate::model::ProxyTrayItem;
+        use conduit_core::ProxyId;
         use conduit_runtime::ProxyState;
 
         let proxy_id = ProxyId::new();
@@ -550,7 +542,7 @@ mod tests {
 
     #[test]
     fn ksni_watcher_callbacks_track_host_status() {
-        let tray = tray(TrayMenuModel::from_snapshots(&[], false));
+        let tray = tray(tunnels_model(Vec::new(), false));
 
         assert!(tray.watcher_offline(OfflineReason::No));
         assert_eq!(tray.status.get(), TrayHostStatus::Offline);

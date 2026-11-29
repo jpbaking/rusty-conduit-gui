@@ -406,54 +406,6 @@ export function presetErrors(preset: ForwardPreset): FieldErrors {
   return errors;
 }
 
-export function sessionErrors(profile: SessionProfile): FieldErrors {
-  const errors: FieldErrors = {};
-  if (!profile.name.trim()) errors.name = "Enter a session name.";
-  if (profile.hops.length === 0) errors.hops = "Add at least one hop. The last hop is the target.";
-  for (const hop of profile.hops) Object.assign(errors, hostErrors(hop.host, `hop:${hop.hop_id}:`));
-
-  const { forward, reverse } = profile;
-  if (!isIpAddress(forward.bind)) errors["forward.bind"] = "Use an IP address, such as 127.0.0.1.";
-  if (!isIpAddress(reverse.reverse_bind)) {
-    errors["reverse.bind"] = "Use an IP address, such as 127.0.0.1.";
-  }
-  const ports = {
-    "forward.http": forward.http_port,
-    "forward.socks": forward.socks_port,
-    "reverse.http": reverse.reverse_http_port,
-    "reverse.socks": reverse.reverse_socks_port,
-  };
-  for (const [field, port] of Object.entries(ports)) {
-    if (!isPort(port, true)) errors[field] = "Use a port from 0 to 65535. 0 turns it off.";
-  }
-  if (!Number.isSafeInteger(forward.max_connections) || forward.max_connections < 0) {
-    errors["forward.max_connections"] = "Use a whole number. 0 means unlimited.";
-  }
-  const reverseCap = reverse.reverse_max_connections;
-  if (reverseCap !== null && (!Number.isSafeInteger(reverseCap) || reverseCap < 0)) {
-    errors["reverse.max_connections"] = "Use a whole number. 0 means unlimited.";
-  }
-  // A proxy that is on needs a listener; switched off, its ports are kept but not used.
-  if (forward.enabled && forward.http_port === 0 && forward.socks_port === 0) {
-    errors["forward.ports"] = "Set an HTTP or SOCKS port, or switch the forward proxy off.";
-  }
-  if (reverse.enabled && reverse.reverse_http_port === 0 && reverse.reverse_socks_port === 0) {
-    errors["reverse.ports"] = "Set an HTTP or SOCKS port, or switch the reverse proxy off.";
-  }
-  if (!forward.enabled && !reverse.enabled && !profile.port_forwards.some((f) => f.enabled)) {
-    errors.listeners = "Turn on the forward or reverse proxy, or a port forward.";
-  }
-  portForwardErrors(errors, profile);
-
-  filterErrors(errors, "forward", forward.allow, forward.block);
-  filterErrors(errors, "reverse", reverse.reverse_allow, reverse.reverse_block);
-  if (profile.mitm) mitmErrors(errors, profile.mitm);
-  keepaliveErrors(errors, profile.tunnel);
-  loggingErrors(errors, profile.logging);
-  opensshErrors(errors, profile);
-  return errors;
-}
-
 // ---------------------------------------------------------------------------------------------
 // v2: Tunnels and Proxies. Mirror `validate_tunnel` and `validate_proxy` in `conduit-core`.
 // ---------------------------------------------------------------------------------------------

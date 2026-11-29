@@ -2,7 +2,6 @@
   import { onMount } from "svelte";
   import { store } from "../stores.svelte";
   import AboutView from "./AboutView.svelte";
-  import HeaderBar from "./HeaderBar.svelte";
   import HostKeyModal from "./HostKeyModal.svelte";
   import HostProfilesView from "./HostProfilesView.svelte";
   import KeyVaultView from "./KeyVaultView.svelte";
@@ -11,7 +10,6 @@
   import NewProxyWizardModal from "./NewProxyWizardModal.svelte";
   import ProfileLibraryView from "./ProfileLibraryView.svelte";
   import ProxyEditor from "./ProxyEditor.svelte";
-  import SessionEditor from "./SessionEditor.svelte";
   import SettingsView from "./SettingsView.svelte";
   import Sidebar from "./Sidebar.svelte";
   import TunnelEditor from "./TunnelEditor.svelte";
@@ -97,12 +95,10 @@
     const tunnel = waiting.find((t) => t.profile.id === store.selectedTunnelId) ?? waiting[0];
     if (!tunnel || tunnel.snapshot.state.state !== "awaiting_host_key") return null;
     const { state: _state, ...prompt } = tunnel.snapshot.state;
-    return { sessionId: tunnel.profile.id, sessionName: tunnel.profile.name, prompt, source: "session" };
+    return { tunnelId: tunnel.profile.id, tunnelName: tunnel.profile.name, prompt, source: "tunnel" };
   });
 
   onMount(() => {
-    // The sidebar lists Proxies and Tunnels; the v1 session editor only opens for a session's logs.
-    if (store.view === "sessions") store.navigate("proxy");
     void store.start();
     return () => store.stop();
   });
@@ -207,21 +203,6 @@
           <TunnelEditor />
         {/key}
       {/if}
-    {:else if store.view === "sessions"}
-      <HeaderBar />
-      <main class="content">
-        {#if !store.loaded}
-          <p class="muted">Loading…</p>
-        {:else if !store.draft}
-          <div class="empty-state">
-            <h2>No session selected</h2>
-            <p class="muted">Create a session to get started.</p>
-            <button class="primary" onclick={() => store.newSession()}>+ New Session</button>
-          </div>
-        {:else}
-          <SessionEditor />
-        {/if}
-      </main>
     {:else if store.view === "hosts"}
       <HostProfilesView />
     {:else if store.view === "profileLibrary"}
@@ -240,14 +221,10 @@
 
 {#if store.showUnlock}
   <VaultUnlockModal />
-{:else if store.pendingHostKey ?? store.testHostKey}
-  {@const pending = (store.pendingHostKey ?? store.testHostKey)!}
-  {#key `${pending.source}:${pending.sessionId}:${pending.prompt.hop_id}:${pending.prompt.sha256}`}
+{:else if store.testHostKey ?? tunnelHostKey}
+  {@const pending = (store.testHostKey ?? tunnelHostKey)!}
+  {#key `${pending.source}:${pending.tunnelId}:${pending.prompt.hop_id}:${pending.prompt.sha256}`}
     <HostKeyModal {pending} />
-  {/key}
-{:else if tunnelHostKey}
-  {#key `tunnel:${tunnelHostKey.sessionId}:${tunnelHostKey.prompt.hop_id}:${tunnelHostKey.prompt.sha256}`}
-    <HostKeyModal pending={tunnelHostKey} kind="tunnel" />
   {/key}
 {/if}
 
@@ -278,7 +255,7 @@
   </ModalDialog>
 {:else if store.closePrompt === "quit"}
   <ModalDialog title="Quit" onDismiss={() => store.resolveClose("cancel")}>
-    <p>Sessions are still active. Quitting stops all tunnels.</p>
+    <p>Proxies or Tunnels are still running. Quitting stops them.</p>
     {#snippet actions()}
       <button onclick={() => store.resolveClose("cancel")}>Cancel</button>
       <button class="danger" onclick={() => store.resolveClose("quit")}>Quit</button>

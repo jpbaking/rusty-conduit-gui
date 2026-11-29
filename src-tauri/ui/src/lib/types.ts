@@ -16,7 +16,6 @@ export type AppErrorCode =
   | "vault"
   | "storage"
   | "validation"
-  | "runtime"
   | "proxy"
   | "tunnel"
   | "vault_not_initialized"
@@ -67,13 +66,10 @@ export interface UsageRef {
 
 export interface Usage {
   hosts: UsageRef[];
-  sessions: UsageRef[];
-  // The backend always sends the v2 fields below. Optional so v1 callers that build a `Usage`
-  // by hand still type-check until the v2 components replace them.
-  tunnels?: UsageRef[];
-  proxies?: UsageRef[];
+  tunnels: UsageRef[];
+  proxies: UsageRef[];
   /** Names of Profile Library entries. */
-  library_profiles?: string[];
+  library_profiles: string[];
 }
 
 export interface KeyView extends VaultKeyMeta {
@@ -232,7 +228,6 @@ export interface MitmConfig {
   /** Seconds. */
   cert_ttl: number;
   cert_cache_max_entries: number;
-  socks_block_web: boolean;
   upstream_tls_mode: MitmUpstreamTlsMode;
   /** Domain, `*.domain`, IP, or CIDR rules; used only in `allowlist` mode. */
   insecure_hosts: string[];
@@ -353,17 +348,15 @@ export interface ForwardStatus {
   error: string | null;
 }
 
-export interface SessionView {
+export interface ChainEditorView {
   profile: SessionProfile;
   runtime: SessionSnapshot;
 }
 
 export interface StateSummary {
   vault: VaultStatus;
-  session_count: number;
   host_count: number;
   key_count: number;
-  sessions: SessionSnapshot[];
 }
 
 export interface LogLine {
@@ -386,15 +379,10 @@ export interface HopTestResult {
   host_key: HostKeyPrompt | null;
 }
 
-export interface ChainTestResult {
-  session_id: Uuid;
-  all_connected: boolean;
-  hops: HopTestResult[];
-}
 
 // Session-editor helpers.
 
-export type PortConflictKind = "session" | "proxy" | "tunnel" | "os_socket";
+export type PortConflictKind = "proxy" | "tunnel" | "os_socket";
 
 export interface PortConflict {
   port: number;
@@ -446,7 +434,6 @@ export interface ExportSummary {
   encrypted: boolean;
   /** Vault secrets were included. Always encrypted when so. */
   with_secrets: boolean;
-  session_count: number;
   host_count: number;
   key_count: number;
   ca_count: number;
@@ -465,9 +452,6 @@ export interface ImportSummary {
   with_secrets: boolean;
   /** The file was an older key-only backup: only `keys_added` and `keys_skipped` apply. */
   key_only_backup: boolean;
-  sessions_added: number;
-  sessions_updated: number;
-  sessions_skipped: number;
   hosts_added: number;
   hosts_updated: number;
   hosts_skipped: number;
@@ -608,13 +592,9 @@ export interface ViewLogsPayload {
   session_id: Uuid;
 }
 
-export type RuntimeEvent =
-  | { event: "state_changed"; session_id: Uuid; state: SessionState }
-  | { event: "known_hosts_changed"; session_id: Uuid; hop_id: string; host: string; port: number };
 
 export interface ShellEventHandlers {
   onTrayStatus(payload: TrayStatusPayload): void;
-  onRuntimeEvent(event: RuntimeEvent): void;
   onRuntimeLagged(): void;
   onUiEvent(event: UiEvent): void;
 }

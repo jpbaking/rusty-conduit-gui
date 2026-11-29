@@ -1,4 +1,4 @@
-//! `SessionManager` driving the real `/usr/bin/ssh` against in-process SSH servers on loopback.
+//! `TunnelManager` driving the real `/usr/bin/ssh` against in-process SSH servers on loopback.
 //!
 //! The process runs with `HOME` set to an empty temp directory and no `SSH_AUTH_SOCK`.
 #![cfg(unix)]
@@ -21,11 +21,11 @@ use common::{
 };
 use conduit_core::{
     AuthMethod, ForwardConfig, ForwardDirection, HopEntry, PortForward, HostKeyLookup, HostKeyRecord, HostProfile, KeyId,
-    KnownHostsStore, LoggingConfig, OpenSshOptions, SecretRef, SessionProfile, SshEngine,
-    Timestamp, TunnelConfig,
+    KnownHostsStore, LoggingConfig, OpenSshOptions, SecretRef, Tunnel, SshEngine,
+    Timestamp, TunnelConfig, TunnelId,
 };
 use conduit_openssh::host_key_alias;
-use conduit_runtime::{ManagerConfig, SessionManager, SessionState};
+use conduit_runtime::{ManagerConfig, SessionState, TunnelManager};
 use conduit_vault::{generate_key, Argon2Params, KeyGenAlgorithm, Vault};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
@@ -92,7 +92,7 @@ struct Fixture {
     app_data: PathBuf,
     vault: Arc<RwLock<Vault>>,
     known_hosts: Arc<RwLock<KnownHostsStore>>,
-    manager: SessionManager,
+    manager: TunnelManager,
 }
 
 impl Fixture {
@@ -110,7 +110,7 @@ impl Fixture {
             .unwrap();
         let vault = Arc::new(RwLock::new(vault));
         let known_hosts = Arc::new(RwLock::new(KnownHostsStore::default()));
-        let manager = SessionManager::new(
+        let manager = TunnelManager::new(
             Arc::clone(&vault),
             Arc::clone(&known_hosts),
             ManagerConfig::default(),
@@ -163,17 +163,17 @@ impl Fixture {
         self.pin_record(index, node, key, true);
     }
 
-    fn add(&self, profile: SessionProfile) -> Uuid {
-        let id = profile.id;
-        self.manager.upsert_profile(profile);
+    fn add(&self, tunnel: Tunnel) -> TunnelId {
+        let id = tunnel.id;
+        self.manager.upsert_tunnel(tunnel);
         id
     }
 
-    fn state(&self, id: Uuid) -> SessionState {
+    fn state(&self, id: TunnelId) -> SessionState {
         self.manager.snapshot(id).unwrap().state
     }
 
-    fn log_text(&self, id: Uuid) -> String {
+    fn log_text(&self, id: TunnelId) -> String {
         self.manager
             .logs(id)
             .unwrap()
@@ -184,7 +184,7 @@ impl Fixture {
             .join("\n")
     }
 
-    async fn until(&self, id: Uuid, what: &str, check: impl Fn(&SessionState) -> bool) {
+    async fn until(&self, id: TunnelId, what: &str, check: impl Fn(&SessionState) -> bool) {
         let deadline = tokio::time::Instant::now() + STATE_TIMEOUT;
         loop {
             let state = self.state(id);
@@ -200,12 +200,12 @@ impl Fixture {
         }
     }
 
-    async fn until_connected(&self, id: Uuid) {
+    async fn until_connected(&self, id: TunnelId) {
         self.until(id, "Connected", |s| *s == SessionState::Connected)
             .await;
     }
 
-    async fn until_attention(&self, id: Uuid) -> String {
+    async fn until_attention(&self, id: TunnelId) -> String {
         self.until(id, "NeedsAttention", |s| {
             matches!(s, SessionState::NeedsAttention { .. })
         })
@@ -242,11 +242,11 @@ fn hop(index: usize, node: &Node, auth: Vec<AuthMethod>) -> HopEntry {
 }
 
 /// Below the OS ephemeral ranges, so a `:0` bind (including this engine's own SOCKS port) can
-/// never be handed a port reserved here. Separate from the range `e2e_runtime` uses.
-const TEST_PORT_BASE: u32 = 30_000;
+/// never be handed a port reserved here. Separate from the range `e2e_tunnels` uses.
+const TEST_PORT_BASE: u32 = 10_000;
 const TEST_PORT_SPAN: u32 = 2_000;
 
-/// Picks a loopback port for a listener the session binds later.
+/// Picks a loopback port for a listener the tunnel binds later.
 async fn free_port() -> u16 {
     static NEXT: OnceLock<AtomicU32> = OnceLock::new();
     let next = NEXT.get_or_init(|| AtomicU32::new(std::process::id() % TEST_PORT_SPAN));
@@ -260,11 +260,11 @@ async fn free_port() -> u16 {
     panic!("no free loopback port in the test range");
 }
 
-async fn profile(name: &str, hops: Vec<HopEntry>) -> (SessionProfile, u16, u16) {
+async fn profile(name: &str, hops: Vec<HopEntry>) -> (Tunnel, u16, u16) {
     let http_port = free_port().await;
     let socks_port = free_port().await;
-    let profile = SessionProfile {
-        id: Uuid::new_v4(),
+    let profile = Tunnel {
+        id: TunnelId::new(),
         name: name.into(),
         engine: SshEngine::OpenSsh,
         hops,
@@ -273,7 +273,7 @@ async fn profile(name: &str, hops: Vec<HopEntry>) -> (SessionProfile, u16, u16) 
             socks_port,
             ..Default::default()
         },
-        tunnel: TunnelConfig {
+        keepalive: TunnelConfig {
             ip_version: "4".into(),
             reconnect_initial_delay: Duration::from_millis(200),
             reconnect_max_delay: Duration::from_secs(1),
@@ -333,9 +333,9 @@ fn key_auth_carries_http_and_socks_with_stats_and_logs() {
         let user = new_user_key();
         let node = spawn_node(Some(user.public_key().clone())).await;
         f.pin(0, &node, &node.host_key);
-        let (session, http_port, socks_port) =
+        let (tunnel, http_port, socks_port) =
             profile("key", vec![hop(0, &node, vec![f.key(&user)])]).await;
-        let id = f.add(session);
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;
@@ -378,9 +378,9 @@ fn password_auth_uses_the_askpass_worker() {
         let f = Fixture::new();
         let node = spawn_node(None).await;
         f.pin(0, &node, &node.host_key);
-        let (session, http_port, _) =
+        let (tunnel, http_port, _) =
             profile("password", vec![hop(0, &node, vec![f.password(PASSWORD)])]).await;
-        let id = f.add(session);
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;
@@ -398,8 +398,8 @@ fn bad_password_needs_attention_with_zero_retries() {
         let node = spawn_node(None).await;
         f.pin(0, &node, &node.host_key);
         let wrong = "definitely wrong password";
-        let (session, _, _) = profile("bad", vec![hop(0, &node, vec![f.password(wrong)])]).await;
-        let id = f.add(session);
+        let (tunnel, _, _) = profile("bad", vec![hop(0, &node, vec![f.password(wrong)])]).await;
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         let reason = f.until_attention(id).await;
@@ -420,9 +420,9 @@ fn changed_host_key_needs_attention_before_any_credential() {
         let node = spawn_node(None).await;
         let (other, _) = generate_key(KeyGenAlgorithm::Ed25519).unwrap();
         f.pin(0, &node, other.public_key());
-        let (session, _, _) =
+        let (tunnel, _, _) =
             profile("changed", vec![hop(0, &node, vec![f.password(PASSWORD)])]).await;
-        let id = f.add(session);
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         let reason = f.until_attention(id).await;
@@ -438,9 +438,9 @@ fn stop_leaves_no_ssh_process() {
         let f = Fixture::new();
         let node = spawn_node(None).await;
         f.pin(0, &node, &node.host_key);
-        let (session, http_port, _) =
+        let (tunnel, http_port, _) =
             profile("stop", vec![hop(0, &node, vec![f.password(PASSWORD)])]).await;
-        let id = f.add(session);
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;
@@ -463,9 +463,9 @@ fn unknown_host_key_prompts_then_connects_after_approval() {
     e2e(async {
         let f = Fixture::new();
         let node = spawn_node(None).await;
-        let (session, http_port, _) =
+        let (tunnel, http_port, _) =
             profile("tofu", vec![hop(0, &node, vec![f.password(PASSWORD)])]).await;
-        let id = f.add(session);
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until(id, "AwaitingHostKey", |s| {
@@ -498,9 +498,9 @@ fn pin_without_key_text_prompts_and_is_upgraded_on_approval() {
         let f = Fixture::new();
         let node = spawn_node(None).await;
         f.pin_record(0, &node, &node.host_key, false);
-        let (session, _, _) =
+        let (tunnel, _, _) =
             profile("legacy", vec![hop(0, &node, vec![f.password(PASSWORD)])]).await;
-        let id = f.add(session);
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until(id, "AwaitingHostKey", |s| {
@@ -530,9 +530,9 @@ fn reconnect_keeps_the_forward_listeners_bound() {
         let f = Fixture::new();
         let node = spawn_node(None).await;
         f.pin(0, &node, &node.host_key);
-        let (session, http_port, _) =
+        let (tunnel, http_port, _) =
             profile("reconnect", vec![hop(0, &node, vec![f.password(PASSWORD)])]).await;
-        let id = f.add(session);
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;
@@ -570,9 +570,9 @@ fn port_forwards_carry_traffic_both_ways() {
         let echo = spawn_echo().await;
         let local_port = free_port().await;
         let remote_port = free_port().await;
-        let (mut session, _, _) =
+        let (mut tunnel, _, _) =
             profile("forwards", vec![hop(0, &node, vec![f.password(PASSWORD)])]).await;
-        session.forward.enabled = false;
+        tunnel.forward.enabled = false;
         let local = PortForward {
             id: Uuid::new_v4(),
             direction: ForwardDirection::Local,
@@ -590,8 +590,8 @@ fn port_forwards_carry_traffic_both_ways() {
             dest_port: echo,
             ..Default::default()
         };
-        session.port_forwards = vec![local.clone(), remote.clone()];
-        let id = f.add(session);
+        tunnel.port_forwards = vec![local.clone(), remote.clone()];
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;

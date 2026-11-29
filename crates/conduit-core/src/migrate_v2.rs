@@ -109,7 +109,7 @@ fn migrate_session(session: &SessionProfile) -> (Tunnel, Option<Proxy>) {
             ..RoutingTablesConfig::default()
         },
         filter,
-        socks_block_web: session.mitm.as_ref().is_some_and(|m| m.socks_block_web),
+        socks_block_web: session.socks_block_web,
         mitm: session.mitm.clone(),
         logging: session.logging.clone(),
     };
@@ -119,16 +119,10 @@ fn migrate_session(session: &SessionProfile) -> (Tunnel, Option<Proxy>) {
 /// Convert every v1 session in `config` into Tunnels and Proxies, clear `config.sessions`, and
 /// set `schema_version` to [`CURRENT_SCHEMA_VERSION`]. Returns the number of sessions migrated.
 ///
-/// A document already at schema 2, or one with no sessions but some Tunnels or Proxies, is only
-/// stamped with the current schema version.
+/// Sessions are migrated whatever the schema version: a schema-2 document can still hold
+/// sessions saved by a v0.2 beta, and this build has no other way to run them. Existing Tunnels
+/// and Proxies are kept, so running it again changes nothing.
 pub fn migrate_v1_sessions(config: &mut AppConfig) -> usize {
-    if config.schema_version >= CURRENT_SCHEMA_VERSION
-        || (config.sessions.is_empty()
-            && (!config.tunnels.is_empty() || !config.proxies.is_empty()))
-    {
-        config.schema_version = CURRENT_SCHEMA_VERSION;
-        return 0;
-    }
     let sessions = std::mem::take(&mut config.sessions);
     for session in &sessions {
         let (tunnel, proxy) = migrate_session(session);
@@ -155,7 +149,8 @@ fn write_backup(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Load `config.json` from `path`, running the §6.4 migration when it holds v1 sessions.
+/// Load `config.json` from `path`, running the §6.4 migration when it holds v1 sessions (at
+/// any schema version).
 ///
 /// Before migrating, the file is copied unchanged to `config.v1.bak.json` in the same
 /// directory (`0600` on Unix); an existing backup is kept as it is. The migrated document is
@@ -164,7 +159,7 @@ pub fn load_or_migrate_app_config(
     path: &Path,
 ) -> Result<(AppConfig, MigrationReport), StorageError> {
     let mut config = load_app_config(path)?;
-    if config.schema_version >= CURRENT_SCHEMA_VERSION || config.sessions.is_empty() {
+    if config.sessions.is_empty() {
         return Ok((config, MigrationReport::default()));
     }
 
@@ -370,6 +365,35 @@ mod tests {
         assert_eq!(report, MigrationReport::default());
         assert_eq!(again, config);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_2_leftover_sessions_are_migrated_next_to_existing_tunnels() {
+        let dir = tmp_dir();
+        let path = dir.join("config.json");
+        let mut existing = AppConfig { schema_version: 1, sessions: vec![reverse_only_session()], ..AppConfig::default() };
+        migrate_v1_sessions(&mut existing);
+        // A v0.2 beta saved a session into an already-migrated document.
+        existing.sessions = vec![forward_session()];
+        assert_eq!(existing.schema_version, CURRENT_SCHEMA_VERSION);
+        save_app_config(&path, &existing).unwrap();
+        let original = fs::read(&path).unwrap();
+
+        let (config, report) = load_or_migrate_app_config(&path).unwrap();
+        assert_eq!(report.migrated_sessions, 1);
+        assert!(config.sessions.is_empty());
+        assert_eq!(config.tunnels.len(), 2);
+        assert_eq!(config.tunnels[0], existing.tunnels[0], "existing Tunnels are kept");
+        assert_eq!(config.tunnels[1].name, "work");
+        assert_eq!(config.proxies.len(), 1);
+        assert_eq!(config.proxies[0].profiles[0].kind, UpstreamKind::Tunnel { tunnel_id: config.tunnels[1].id });
+        assert_eq!(fs::read(dir.join(V1_BACKUP_FILE_NAME)).unwrap(), original);
+        assert_eq!(load_app_config(&path).unwrap(), config);
+
+        let (again, report) = load_or_migrate_app_config(&path).unwrap();
+        assert_eq!(report, MigrationReport::default());
+        assert_eq!(again, config);
         let _ = fs::remove_dir_all(&dir);
     }
 

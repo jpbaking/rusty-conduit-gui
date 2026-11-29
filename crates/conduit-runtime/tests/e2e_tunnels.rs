@@ -1,4 +1,4 @@
-//! End-to-end tests of the headless stack: `SessionManager` driving real `russh` chains and the
+//! End-to-end tests of the headless stack: `TunnelManager` driving real `russh` chains and the
 //! embedded proxy engine against in-process SSH servers on loopback.
 //!
 //! The process runs with `HOME` set to an empty temp directory, and `SSL_CERT_FILE` set to a
@@ -21,9 +21,9 @@ use common::{
 };
 use conduit_core::{
     AuthMethod, ForwardConfig, ForwardDirection, HopEntry, PortForward, HostKeyLookup, HostKeyRecord, HostProfile, KeyId,
-    KnownHostsStore, LoggingConfig, MitmCaId, MitmConfig, SecretRef, SessionProfile, Timestamp, TunnelConfig,
+    KnownHostsStore, LoggingConfig, MitmCaId, MitmConfig, SecretRef, Tunnel, Timestamp, TunnelConfig, TunnelId,
 };
-use conduit_runtime::{ManagerConfig, RuntimeError, RuntimeEvent, SessionManager, SessionState};
+use conduit_runtime::{ManagerConfig, SessionState, TunnelError, TunnelEvent, TunnelManager};
 use conduit_vault::{Argon2Params, Vault};
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use russh::keys::ssh_key::LineEnding;
@@ -116,7 +116,7 @@ struct Fixture {
     app_data: PathBuf,
     vault: Arc<RwLock<Vault>>,
     known_hosts: Arc<RwLock<KnownHostsStore>>,
-    manager: SessionManager,
+    manager: TunnelManager,
 }
 
 impl Fixture {
@@ -134,7 +134,7 @@ impl Fixture {
             .unwrap();
         let vault = Arc::new(RwLock::new(vault));
         let known_hosts = Arc::new(RwLock::new(KnownHostsStore::default()));
-        let manager = SessionManager::new(
+        let manager = TunnelManager::new(
             Arc::clone(&vault),
             Arc::clone(&known_hosts),
             ManagerConfig::default(),
@@ -181,17 +181,17 @@ impl Fixture {
         );
     }
 
-    fn add(&self, profile: SessionProfile) -> Uuid {
-        let id = profile.id;
-        self.manager.upsert_profile(profile);
+    fn add(&self, tunnel: Tunnel) -> TunnelId {
+        let id = tunnel.id;
+        self.manager.upsert_tunnel(tunnel);
         id
     }
 
-    fn state(&self, id: Uuid) -> SessionState {
+    fn state(&self, id: TunnelId) -> SessionState {
         self.manager.snapshot(id).unwrap().state
     }
 
-    fn log_text(&self, id: Uuid) -> String {
+    fn log_text(&self, id: TunnelId) -> String {
         self.manager
             .logs(id)
             .unwrap()
@@ -203,7 +203,7 @@ impl Fixture {
     }
 
     /// Polls until `check` passes, failing with the state and logs.
-    async fn until(&self, id: Uuid, what: &str, check: impl Fn(&SessionState) -> bool) {
+    async fn until(&self, id: TunnelId, what: &str, check: impl Fn(&SessionState) -> bool) {
         let deadline = tokio::time::Instant::now() + STATE_TIMEOUT;
         loop {
             let state = self.state(id);
@@ -219,9 +219,16 @@ impl Fixture {
         }
     }
 
-    async fn until_connected(&self, id: Uuid) {
+    async fn until_connected(&self, id: TunnelId) {
         self.until(id, "Connected", |s| *s == SessionState::Connected)
             .await;
+    }
+
+    /// Restarts a Tunnel waiting in `Locked`, as the app does after a vault unlock.
+    async fn resume_locked(&self, id: TunnelId) {
+        if self.vault.read().unwrap().is_unlocked() && self.state(id) == SessionState::Locked {
+            self.manager.start(id).await.unwrap();
+        }
     }
 
     /// Stops everything and checks that nothing created `~/.ssh`.
@@ -258,10 +265,10 @@ fn hop(index: usize, node: &Node, auth: Vec<AuthMethod>) -> HopEntry {
     }
 }
 
-/// A profile with no listeners yet. `VERBOSE` sends access records to the session log.
-fn profile(name: &str, hops: Vec<HopEntry>) -> SessionProfile {
-    SessionProfile {
-        id: Uuid::new_v4(),
+/// A Tunnel with no listeners yet. `VERBOSE` sends access records to the tunnel log.
+fn profile(name: &str, hops: Vec<HopEntry>) -> Tunnel {
+    Tunnel {
+        id: TunnelId::new(),
         name: name.into(),
         hops,
         forward: ForwardConfig {
@@ -269,7 +276,7 @@ fn profile(name: &str, hops: Vec<HopEntry>) -> SessionProfile {
             socks_port: 0,
             ..Default::default()
         },
-        tunnel: TunnelConfig {
+        keepalive: TunnelConfig {
             reconnect_initial_delay: Duration::from_secs(1),
             reconnect_max_delay: Duration::from_secs(2),
             ..Default::default()
@@ -288,10 +295,10 @@ fn loopback(port: u16) -> SocketAddr {
 
 /// Below the OS ephemeral ranges (Linux 32768+, macOS and Windows 49152+), so a `:0` bind by a
 /// parallel test can never be handed a port reserved here.
-const TEST_PORT_BASE: u32 = 20_000;
-const TEST_PORT_SPAN: u32 = 10_000;
+const TEST_PORT_BASE: u32 = 12_000;
+const TEST_PORT_SPAN: u32 = 8_000;
 
-/// Picks a loopback port for a listener the session binds later.
+/// Picks a loopback port for a listener the tunnel binds later.
 ///
 /// The counter keeps ports unique within this process, its per-process start separates
 /// concurrent test binaries, and the bind probe skips ports another program already holds.
@@ -330,11 +337,11 @@ const BLOCKED_HOST: &str = "blocked.conduit-remote.invalid";
 const PAYLOAD_LEN: usize = 128 * 1024;
 
 #[test]
-fn concurrent_sessions_stay_isolated() {
+fn concurrent_tunnels_stay_isolated() {
     e2e(async {
         let f = Fixture::new();
 
-        // Session A: three hops, forward HTTP + SOCKS5h, allowlisted to one hostname.
+        // Tunnel A: three hops, forward HTTP + SOCKS5h, allowlisted to one hostname.
         let (nodes, hops) = three_hops(&f).await;
         let http_port = free_port().await;
         let socks_port = free_port().await;
@@ -344,7 +351,7 @@ fn concurrent_sessions_stay_isolated() {
         forward.forward.allow = vec![REMOTE_ONLY_HOST.into()];
         let forward_id = f.add(forward);
 
-        // Session B: one hop, reverse proxy multiplexed on one remote port.
+        // Tunnel B: one hop, reverse proxy multiplexed on one remote port.
         let reverse_node = spawn_node(None).await;
         f.pin(0, &reverse_node, &reverse_node.host_key);
         let remote_port = free_port().await;
@@ -352,12 +359,15 @@ fn concurrent_sessions_stay_isolated() {
             "b-reverse",
             vec![hop(0, &reverse_node, vec![f.password(PASSWORD)])],
         );
+        // A reverse-only Tunnel switches its forward proxy off.
+        reverse.forward.enabled = false;
         reverse.reverse.enabled = true;
         reverse.reverse.reverse_http_port = remote_port;
         reverse.reverse.reverse_socks_port = remote_port;
         let reverse_id = f.add(reverse);
 
-        f.manager.start_all().await;
+        f.manager.start(forward_id).await.unwrap();
+        f.manager.start(reverse_id).await.unwrap();
         f.until_connected(forward_id).await;
         f.until_connected(reverse_id).await;
 
@@ -367,7 +377,7 @@ fn concurrent_sessions_stay_isolated() {
         let reverse_origin = spawn_origin(reverse_body.clone()).await;
         let echo = spawn_echo().await;
 
-        // Both sessions carry traffic at the same time.
+        // Both tunnels carry traffic at the same time.
         let forward_http = http_get(loopback(http_port), REMOTE_ONLY_HOST, forward_origin);
         let reverse_http = http_get(loopback(remote_port), "127.0.0.1", reverse_origin);
         let forward_socks = async {
@@ -396,7 +406,7 @@ fn concurrent_sessions_stay_isolated() {
         let (reply, _stream) = socks5h_connect(loopback(socks_port), BLOCKED_HOST, echo).await;
         assert_ne!(reply, 0, "SOCKS must refuse a filtered host");
 
-        // Hostnames reach only session A's final hop, and never session B's server.
+        // Hostnames reach only tunnel A's final hop, and never tunnel B's server.
         assert!(nodes[2].hosts().iter().any(|h| h == REMOTE_ONLY_HOST));
         for node in &nodes {
             assert!(!node.hosts().iter().any(|h| h == BLOCKED_HOST));
@@ -406,7 +416,7 @@ fn concurrent_sessions_stay_isolated() {
         }
         assert!(reverse_node.hosts().is_empty(), "reverse egress is local");
 
-        // Live counters belong to the session that carried the traffic.
+        // Live counters belong to the tunnel that carried the traffic.
         let deadline = tokio::time::Instant::now() + STATE_TIMEOUT;
         loop {
             let stats = f.manager.snapshot(forward_id).unwrap().stats;
@@ -431,7 +441,7 @@ fn concurrent_sessions_stay_isolated() {
         assert_eq!(remote[0].role, "multiplexed HTTP/HTTPS + SOCKS4/4a/5");
         assert_eq!(remote[0].addr.port(), remote_port);
 
-        // Stopping flushes the access logs into each session's own ring buffer.
+        // Stopping flushes the access logs into each tunnel's own ring buffer.
         f.manager.stop_all().await;
         let forward_log = f.log_text(forward_id);
         let reverse_log = f.log_text(reverse_id);
@@ -456,8 +466,8 @@ fn port_forwards_carry_traffic_both_ways() {
         let remote_port = free_port().await;
 
         // Only port forwards: no proxy listens at all.
-        let mut session = profile("forwards", vec![hop(0, &node, vec![f.password(PASSWORD)])]);
-        session.forward.enabled = false;
+        let mut tunnel = profile("forwards", vec![hop(0, &node, vec![f.password(PASSWORD)])]);
+        tunnel.forward.enabled = false;
         let local = PortForward {
             id: Uuid::new_v4(),
             direction: ForwardDirection::Local,
@@ -483,8 +493,8 @@ fn port_forwards_carry_traffic_both_ways() {
             dest_port: echo,
             ..Default::default()
         };
-        session.port_forwards = vec![local.clone(), remote.clone(), off.clone()];
-        let id = f.add(session);
+        tunnel.port_forwards = vec![local.clone(), remote.clone(), off.clone()];
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;
@@ -521,10 +531,10 @@ fn reconnect_after_drop_recovers_on_the_same_listeners() {
         let (nodes, hops) = three_hops(&f).await;
         let http_port = free_port().await;
         let socks_port = free_port().await;
-        let mut session = profile("reconnect", hops);
-        session.forward.http_port = http_port;
-        session.forward.socks_port = socks_port;
-        let id = f.add(session);
+        let mut tunnel = profile("reconnect", hops);
+        tunnel.forward.http_port = http_port;
+        tunnel.forward.socks_port = socks_port;
+        let id = f.add(tunnel);
         let mut events = f.manager.subscribe_events();
 
         f.manager.start(id).await.unwrap();
@@ -546,7 +556,7 @@ fn reconnect_after_drop_recovers_on_the_same_listeners() {
         let mut saw_reconnecting = false;
         loop {
             match events.recv().await.expect("event bus open") {
-                RuntimeEvent::StateChanged { session_id, state } if session_id == id => {
+                TunnelEvent::StateChanged { tunnel_id, state } if tunnel_id == id => {
                     match state {
                         SessionState::Reconnecting { .. } => {
                             saw_reconnecting = true;
@@ -563,7 +573,7 @@ fn reconnect_after_drop_recovers_on_the_same_listeners() {
                 _ => {}
             }
         }
-        assert!(saw_reconnecting, "the session must pass through Reconnecting");
+        assert!(saw_reconnecting, "the tunnel must pass through Reconnecting");
         assert_eq!(f.manager.snapshot(id).unwrap().listeners, listeners);
         assert_eq!(nodes[1].state.password_attempts.load(Ordering::SeqCst), 2);
 
@@ -583,12 +593,12 @@ fn reconnect_after_drop_recovers_on_the_same_listeners() {
 /// Longer than the reconnect delay, so a wrongly scheduled retry would be observed.
 const RETRY_WINDOW: Duration = Duration::from_secs(3);
 
-/// A one-hop SOCKS session authenticating with `password`.
-async fn password_session(f: &Fixture, node: &Node, password: &str) -> (Uuid, u16) {
+/// A one-hop SOCKS tunnel authenticating with `password`.
+async fn password_tunnel(f: &Fixture, node: &Node, password: &str) -> (TunnelId, u16) {
     let socks_port = free_port().await;
-    let mut session = profile("gate", vec![hop(0, node, vec![f.password(password)])]);
-    session.forward.socks_port = socks_port;
-    (f.add(session), socks_port)
+    let mut tunnel = profile("gate", vec![hop(0, node, vec![f.password(password)])]);
+    tunnel.forward.socks_port = socks_port;
+    (f.add(tunnel), socks_port)
 }
 
 async fn assert_tunnel_works(socks_port: u16) {
@@ -612,7 +622,7 @@ fn security_gates_bad_password_halts_after_one_attempt() {
         let f = Fixture::new();
         let node = spawn_node(None).await;
         f.pin(0, &node, &node.host_key);
-        let (id, _) = password_session(&f, &node, "wrong password").await;
+        let (id, _) = password_tunnel(&f, &node, "wrong password").await;
 
         f.manager.start(id).await.unwrap();
         f.until(id, "NeedsAttention", needs_attention).await;
@@ -630,7 +640,7 @@ fn security_gates_unknown_host_key_waits_for_approval() {
     e2e(async {
         let f = Fixture::new();
         let node = spawn_node(None).await;
-        let (id, socks_port) = password_session(&f, &node, PASSWORD).await;
+        let (id, socks_port) = password_tunnel(&f, &node, PASSWORD).await;
 
         f.manager.start(id).await.unwrap();
         f.until(id, "AwaitingHostKey", |s| {
@@ -646,7 +656,7 @@ fn security_gates_unknown_host_key_waits_for_approval() {
         assert_eq!(password_attempts(&node), 0, "no credentials before trust");
         assert_eq!(
             f.manager.approve_host_key(id, "SHA256:not-the-key"),
-            Err(RuntimeError::FingerprintMismatch)
+            Err(TunnelError::FingerprintMismatch)
         );
         assert!(f.known_hosts.read().unwrap().entries.is_empty());
 
@@ -675,7 +685,7 @@ fn security_gates_changed_host_key_halts() {
         let impostor = new_user_key().public_key().clone();
         f.pin(0, &node, &impostor);
         let pinned = impostor.fingerprint(HashAlg::Sha256).to_string();
-        let (id, _) = password_session(&f, &node, PASSWORD).await;
+        let (id, _) = password_tunnel(&f, &node, PASSWORD).await;
 
         f.manager.start(id).await.unwrap();
         f.until(id, "NeedsAttention", needs_attention).await;
@@ -685,7 +695,7 @@ fn security_gates_changed_host_key_halts() {
         assert_eq!(password_attempts(&node), 0, "no credentials to a changed key");
         assert_eq!(
             f.manager.approve_host_key(id, &pinned),
-            Err(RuntimeError::NoPendingHostKey(id))
+            Err(TunnelError::NoPendingHostKey(id))
         );
         let stored = f
             .known_hosts
@@ -704,12 +714,12 @@ fn security_gates_locked_vault_holds_until_unlocked() {
         let f = Fixture::new();
         let node = spawn_node(None).await;
         f.pin(0, &node, &node.host_key);
-        let (id, socks_port) = password_session(&f, &node, PASSWORD).await;
+        let (id, socks_port) = password_tunnel(&f, &node, PASSWORD).await;
         f.vault.write().unwrap().lock();
 
         f.manager.start(id).await.unwrap();
         f.until(id, "Locked", |s| *s == SessionState::Locked).await;
-        f.manager.on_vault_unlocked().await;
+        f.resume_locked(id).await;
         tokio::time::sleep(RETRY_WINDOW).await;
         assert_eq!(f.state(id), SessionState::Locked, "the vault is still locked");
         assert_eq!(password_attempts(&node), 0);
@@ -719,7 +729,7 @@ fn security_gates_locked_vault_holds_until_unlocked() {
             .unwrap()
             .unlock_with_password(VAULT_PASSWORD)
             .unwrap();
-        f.manager.on_vault_unlocked().await;
+        f.resume_locked(id).await;
         f.until_connected(id).await;
         assert_eq!(password_attempts(&node), 1);
         assert_tunnel_works(socks_port).await;
@@ -734,9 +744,9 @@ fn hops_never_get_an_agent_channel_back_to_the_app() {
         let login = new_user_key();
         let node = spawn_node(Some(login.public_key().clone())).await;
         f.pin(0, &node, &node.host_key);
-        let mut session = profile("no-agent", vec![hop(0, &node, vec![f.key(&login)])]);
-        session.forward.socks_port = free_port().await;
-        let id = f.add(session);
+        let mut tunnel = profile("no-agent", vec![hop(0, &node, vec![f.key(&login)])]);
+        tunnel.forward.socks_port = free_port().await;
+        let id = f.add(tunnel);
 
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;
@@ -838,10 +848,10 @@ fn mitm_through_runtime_intercepts_https() {
         let (ca, ca_der) = vault_mitm_ca(&f);
 
         let http_port = free_port().await;
-        let mut session = profile("mitm", vec![hop(0, &node, vec![f.password(PASSWORD)])]);
-        session.forward.http_port = http_port;
-        session.mitm = Some(MitmConfig { ca: Some(ca), ..Default::default() });
-        let id = f.add(session);
+        let mut tunnel = profile("mitm", vec![hop(0, &node, vec![f.password(PASSWORD)])]);
+        tunnel.forward.http_port = http_port;
+        tunnel.mitm = Some(MitmConfig { ca: Some(ca), ..Default::default() });
+        let id = f.add(tunnel);
         f.manager.start(id).await.unwrap();
         f.until_connected(id).await;
 
@@ -888,7 +898,7 @@ fn mitm_through_runtime_intercepts_https() {
         drop(tls);
         assert!(node.hosts().iter().any(|h| h == REMOTE_ONLY_HOST));
 
-        // Stopping flushes the access record into the session's ring buffer.
+        // Stopping flushes the access record into the tunnel's ring buffer.
         f.manager.stop(id).await.unwrap();
         let log = f.log_text(id);
         let record = log

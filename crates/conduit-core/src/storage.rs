@@ -110,10 +110,36 @@ pub fn load_app_config(path: &Path) -> Result<AppConfig, StorageError> {
         path: path.to_path_buf(),
         source,
     })?;
-    serde_json::from_slice(&data).map_err(|source| StorageError::ParseFile {
+    let parse_err = |source| StorageError::ParseFile {
         path: path.to_path_buf(),
         source,
-    })
+    };
+    let mut value: serde_json::Value = serde_json::from_slice(&data).map_err(parse_err)?;
+    hoist_nested_socks_block_web(&mut value);
+    serde_json::from_value(value).map_err(parse_err)
+}
+
+/// Moves `mitm.socks_block_web` up to the owner's top-level `socks_block_web` in every session,
+/// Tunnel, and Proxy of an app document, before it is parsed into an [`AppConfig`].
+///
+/// Older builds stored the flag in both places; `MitmConfig` no longer has it, so without this
+/// pass a document whose only `true` is the nested one would load with the flag off. Either
+/// place being `true` turns the top-level flag on. Anything that is not an object is left as is.
+pub fn hoist_nested_socks_block_web(config: &mut serde_json::Value) {
+    for list in ["sessions", "tunnels", "proxies"] {
+        let Some(items) = config.get_mut(list).and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        for item in items.iter_mut().filter_map(|v| v.as_object_mut()) {
+            let nested = item
+                .get_mut("mitm")
+                .and_then(|m| m.as_object_mut())
+                .and_then(|m| m.remove("socks_block_web"));
+            if nested.and_then(|v| v.as_bool()) == Some(true) {
+                item.insert("socks_block_web".into(), serde_json::Value::Bool(true));
+            }
+        }
+    }
 }
 
 /// Atomically save the app document (`config.json`) to `path`.
@@ -191,6 +217,52 @@ mod tests {
         assert!(loaded.contains_key("jump1", "10.0.0.5", 22));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn socks_block_web_nested_in_mitm_loads_as_the_top_level_flag() {
+        let path = tmp_path("nested-socks-block-web.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mitm_on = serde_json::json!({ "ca": null, "cert_ttl": 3600, "socks_block_web": true });
+        let mitm_off = serde_json::json!({ "ca": null, "cert_ttl": 3600, "socks_block_web": false });
+        let doc = serde_json::json!({
+            "schema_version": 2,
+            "proxies": [
+                { "name": "nested", "socks_block_web": false, "mitm": mitm_on },
+                { "name": "top", "socks_block_web": true, "mitm": mitm_off },
+                { "name": "none", "mitm": mitm_off },
+            ],
+            "tunnels": [
+                { "name": "nested", "hops": [], "socks_block_web": false, "mitm": mitm_on },
+                { "name": "no-mitm", "hops": [], "socks_block_web": false, "mitm": null },
+            ],
+        });
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+
+        let config = load_app_config(&path).unwrap();
+        let proxies: Vec<_> = config.proxies.iter().map(|p| (p.name.as_str(), p.socks_block_web)).collect();
+        assert_eq!(proxies, [("nested", true), ("top", true), ("none", false)]);
+        let tunnels: Vec<_> = config.tunnels.iter().map(|t| (t.name.as_str(), t.socks_block_web)).collect();
+        assert_eq!(tunnels, [("nested", true), ("no-mitm", false)]);
+
+        // The next save writes the flag only at the top level.
+        save_app_config(&path, &config).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(saved["proxies"][0]["mitm"].get("socks_block_web").is_none(), "{saved}");
+        assert_eq!(saved["proxies"][0]["socks_block_web"], true);
+        assert_eq!(load_app_config(&path).unwrap(), config);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn socks_block_web_nested_in_a_v1_session_is_hoisted() {
+        let mut doc = serde_json::json!({
+            "sessions": [{ "mitm": { "socks_block_web": true } }, { "mitm": null }, "not an object"],
+        });
+        hoist_nested_socks_block_web(&mut doc);
+        assert_eq!(doc["sessions"][0], serde_json::json!({ "mitm": {}, "socks_block_web": true }));
+        assert_eq!(doc["sessions"][1], serde_json::json!({ "mitm": null }));
+        assert_eq!(doc["sessions"][2], "not an object");
     }
 
     #[test]

@@ -14,7 +14,6 @@ import type {
   TomlImportPreview,
   AppErrorCode,
   AutostartStatus,
-  ChainTestResult,
   ClipboardFallbackPayload,
   CloseChoice,
   DeleteResult,
@@ -36,11 +35,8 @@ import type {
   VaultCaMeta,
   OpenSshBinaryInfo,
   PortConflictReport,
-  RuntimeEvent,
   SecretMeta,
   SecretRef,
-  SessionProfile,
-  SessionView,
   ShellEventHandlers,
   ShellSnapshot,
   StateSummary,
@@ -158,10 +154,7 @@ export const api = {
 
   // Sessions and hosts.
   getStateSummary: () => call<StateSummary>("get_state_summary"),
-  listSessions: () => call<SessionView[]>("list_sessions"),
-  upsertSession: (profile: SessionProfile) => call<SessionProfile>("upsert_session", { profile }),
-  deleteSession: (id: Uuid) => call<void>("delete_session", { id }),
-  duplicateSession: (id: Uuid) => call<SessionProfile>("duplicate_session", { id }),
+
   listHosts: () => call<HostProfile[]>("list_hosts"),
   upsertHost: (host: HostProfile) => call<HostProfile>("upsert_host", { host }),
   deleteHost: (id: Uuid) => call<void>("delete_host", { id }),
@@ -170,22 +163,8 @@ export const api = {
     call<ForwardPreset>("upsert_forward_preset", { preset }),
   deleteForwardPreset: (id: Uuid) => call<void>("delete_forward_preset", { id }),
   restoreForwardPresets: () => call<ForwardPreset[]>("restore_forward_presets"),
-  promoteHopToHost: (sessionId: Uuid, hopId: string, name: string | null = null) =>
-    call<HostProfile>("promote_hop_to_host", { sessionId, hopId, name }),
-
-  // Runtime.
-  startSession: (id: Uuid) => call<void>("start_session", { id }),
-  stopSession: (id: Uuid) => call<void>("stop_session", { id }),
-  restartSession: (id: Uuid) => call<void>("restart_session", { id }),
-  startAll: () => call<void>("start_all"),
-  stopAll: () => call<void>("stop_all"),
-  getSessionLogs: (id: Uuid, limit: number | null = null) =>
-    call<LogLine[]>("get_session_logs", { id, limit }),
-  clearSessionLogs: (id: Uuid) => call<void>("clear_session_logs", { id }),
 
   // Host keys and diagnostics.
-  approveHostKey: (id: Uuid, sha256: string) => call<void>("approve_host_key", { id, sha256 }),
-  rejectHostKey: (id: Uuid) => call<void>("reject_host_key", { id }),
   trustTestedHostKey: (id: Uuid, sha256: string) =>
     call<HostKeyEntry>("trust_tested_host_key", { id, sha256 }),
   listHostKeyPins: () => call<HostKeyEntry[]>("list_host_key_pins"),
@@ -194,11 +173,10 @@ export const api = {
   /** Pins a hop's key from a `known_hosts` file at `path`, which the user must type. */
   importKnownHost: (hopId: string, host: string, port: number, path: string) =>
     call<HostKeyEntry>("import_known_host", { hopId, host, port, path }),
-  testChain: (id: Uuid) => call<ChainTestResult>("test_chain", { id }),
 
-  // Session-editor helpers.
-  checkPortConflicts: (sessionId: Uuid | null, bind: string, httpPort: number, socksPort: number) =>
-    call<PortConflictReport>("check_port_conflicts", { sessionId, bind, httpPort, socksPort }),
+  // Editor helpers.
+  checkPortConflicts: (tunnelId: TunnelId | null, bind: string, httpPort: number, socksPort: number) =>
+    call<PortConflictReport>("check_port_conflicts", { tunnelId, bind, httpPort, socksPort }),
   testFilterRules: (mode: FilterMode, rules: string[], target: string, allowRules?: string[]) =>
     call<FilterTestResult>("test_filter_rules", {
       mode,
@@ -312,7 +290,6 @@ export async function subscribeShellEvents(handlers: ShellEventHandlers): Promis
 
   const results = await Promise.allSettled([
     listen<TrayStatusPayload>("tray-status", (e) => handlers.onTrayStatus(e.payload)),
-    listen<RuntimeEvent>("runtime-event", (e) => handlers.onRuntimeEvent(e.payload)),
     listen<null>("runtime-lagged", () => handlers.onRuntimeLagged()),
     listen<ClipboardFallbackPayload>("clipboard-fallback", (e) =>
       handlers.onUiEvent({ event: "clipboard-fallback", payload: e.payload }),

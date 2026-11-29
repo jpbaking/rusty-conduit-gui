@@ -92,9 +92,6 @@ pub fn tunnel_to_engine_config(tunnel: &Tunnel) -> Result<EngineConfig, MappingE
             _ => Vec::new(),
         },
     };
-    let socks_block_web_in_mitm = tunnel.socks_block_web
-        || (mitm_enabled && tunnel.mitm.as_ref().is_some_and(|m| m.socks_block_web));
-
     Ok(EngineConfig {
         forward_server: ServerOptions {
             bind: forward.bind,
@@ -116,7 +113,7 @@ pub fn tunnel_to_engine_config(tunnel: &Tunnel) -> Result<EngineConfig, MappingE
         keepalive,
         mitm_enabled,
         mitm_options,
-        socks_block_web_in_mitm,
+        socks_block_web: tunnel.socks_block_web,
         log_level,
         log_format,
         http_access_log: tunnel.logging.http_access_log.clone(),
@@ -687,7 +684,7 @@ mod tests {
         assert_eq!((cfg.forward_server.http_port, cfg.forward_server.socks_port), (0, 0));
         assert_eq!(cfg.forward_filter, filter);
         assert!(!cfg.mitm_enabled);
-        assert!(cfg.socks_block_web_in_mitm);
+        assert!(cfg.socks_block_web);
     }
 
     #[test]
@@ -698,7 +695,6 @@ mod tests {
             mitm: Some(MitmConfig {
                 cert_ttl: Duration::from_secs(600),
                 cert_cache_max_entries: 42,
-                socks_block_web: false,
                 ..MitmConfig::default()
             }),
             socks_block_web: true,
@@ -724,7 +720,7 @@ mod tests {
         assert!(cfg.mitm_enabled);
         assert_eq!(cfg.mitm_options.cert_ttl, Duration::from_secs(600));
         assert_eq!(cfg.mitm_options.cert_cache_max, 42);
-        assert!(cfg.socks_block_web_in_mitm);
+        assert!(cfg.socks_block_web);
     }
 
     #[test]

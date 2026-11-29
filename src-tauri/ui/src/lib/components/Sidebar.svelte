@@ -123,7 +123,7 @@
         await store.discardProxyDraft();
       }
     } else if (target.view) {
-      const shown: Usage = { hosts: [], sessions: [], proxies: affectedProxies(target.view, current.usage) };
+      const shown: Usage = { hosts: [], tunnels: [], proxies: affectedProxies(target.view, current.usage), library_profiles: [] };
       again = await store.deleteTunnel(target.view.profile.id, shown);
     } else {
       store.selectTunnel(NEW_SESSION_ID);

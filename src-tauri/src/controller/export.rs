@@ -8,7 +8,7 @@
 //! A plain file is unauthenticated, so anyone could have edited it. Importing one therefore
 //! never lets a file attach an existing credential to a new destination: a key, password,
 //! agent key, or MITM CA reference survives only where the same host, port, and user (or, for
-//! a CA, the same session or Proxy) already hold it. An upstream proxy password (vaulted, or
+//! a CA, the same Tunnel or Proxy) already hold it. An upstream proxy password (vaulted, or
 //! read from an environment variable or file) survives only where the same Proxy (or Profile
 //! Library entry) already sends it to the same upstream.
 //!
@@ -24,9 +24,9 @@ use std::sync::PoisonError;
 use std::task::{Context, Waker};
 
 use conduit_core::{
-    migrate_v1_sessions, validate, validate_forward_preset, validate_proxy, validate_tunnel,
+    hoist_nested_socks_block_web, migrate_v1_sessions, validate, validate_forward_preset, validate_proxy, validate_tunnel,
     AppConfig, AuthMethod, HopEntry, HostProfile, KeyId, KnownHostsStore, LoggingConfig, MitmCaId,
-    OpenSshOptions, Proxy, ProxyId, SecretRef, SessionProfile, SourceMode, Tunnel, TunnelId,
+    OpenSshOptions, Proxy, ProxyId, SecretRef, SourceMode, Tunnel, TunnelId,
     UpstreamPasswordSource, UpstreamProfile, VaultCaMeta, VaultKeyMeta,
 };
 // An import file chooses its own Argon2 cost, so a hostile one must not be able to hang the app;
@@ -143,7 +143,6 @@ pub struct ExportSummary {
     pub encrypted: bool,
     /// Vault secrets were included. Always encrypted when so.
     pub with_secrets: bool,
-    pub session_count: usize,
     pub host_count: usize,
     pub key_count: usize,
     pub ca_count: usize,
@@ -164,9 +163,6 @@ pub struct ImportSummary {
     pub with_secrets: bool,
     /// The file was an older key-only backup: only `keys_added` and `keys_skipped` apply.
     pub key_only_backup: bool,
-    pub sessions_added: usize,
-    pub sessions_updated: usize,
-    pub sessions_skipped: usize,
     pub hosts_added: usize,
     pub hosts_updated: usize,
     pub hosts_skipped: usize,
@@ -198,11 +194,25 @@ fn not_an_export() -> AppError {
     AppError::Invalid("this file is not a valid Rusty Conduit config export".into())
 }
 
+/// Parses an export file or payload whose app document sits at `config` (`None`: the whole
+/// value is the document), first moving a nested `mitm.socks_block_web` to the top level as
+/// [`hoist_nested_socks_block_web`] does for `config.json`.
+fn parse_export<T: serde::de::DeserializeOwned>(data: &[u8], config: Option<&str>) -> Result<T, AppError> {
+    let mut value: serde_json::Value = serde_json::from_slice(data).map_err(|_| not_an_export())?;
+    let document = match config {
+        Some(key) => value.get_mut(key),
+        None => Some(&mut value),
+    };
+    if let Some(document) = document {
+        hoist_nested_socks_block_web(document);
+    }
+    serde_json::from_value(value).map_err(|_| not_an_export())
+}
+
 fn all_hosts(config: &AppConfig) -> impl Iterator<Item = &HostProfile> {
     config
         .hosts
         .iter()
-        .chain(config.sessions.iter().flat_map(|s| s.hops.iter().map(|h| &h.host)))
         .chain(config.tunnels.iter().flat_map(|t| t.hops.iter().map(|h| &h.host)))
 }
 
@@ -234,23 +244,20 @@ fn referenced_records(config: &AppConfig) -> BTreeSet<String> {
         };
     }
     ids.extend(config.mitm_cas.iter().map(|c| c.id.to_string()));
-    let session_cas = config.sessions.iter().filter_map(|s| s.mitm.as_ref());
+    let tunnel_cas = config.tunnels.iter().filter_map(|t| t.mitm.as_ref());
     let proxy_cas = config.proxies.iter().filter_map(|p| p.mitm.as_ref());
-    for ca in session_cas.chain(proxy_cas).filter_map(|m| m.ca.as_ref()) {
+    for ca in tunnel_cas.chain(proxy_cas).filter_map(|m| m.ca.as_ref()) {
         ids.insert(ca.to_string());
     }
     ids.extend(all_upstream_profiles(config).filter_map(vaulted_password).map(|s| s.to_string()));
     ids
 }
 
-/// Assigns missing ids and validates every imported item. A version 1 file, or a config
-/// below the current schema, first has its v0.1.0 sessions migrated into Tunnels and Proxies.
+/// Assigns missing ids and validates every imported item. v1 sessions (from a version 1 file,
+/// an old schema, or a v0.2 beta) are validated, then migrated into Tunnels and Proxies, so
+/// nothing after this sees a session.
 /// `current_tunnels` are the Tunnels this install already has, which imported Proxies may use.
-fn prepare(
-    config: &mut AppConfig,
-    version: u32,
-    current_tunnels: &[TunnelId],
-) -> Result<(), AppError> {
+fn prepare(config: &mut AppConfig, current_tunnels: &[TunnelId]) -> Result<(), AppError> {
     if config.schema_version > SCHEMA_VERSION {
         return Err(AppError::Invalid(format!(
             "this export uses config schema {}, newer than this app supports",
@@ -301,9 +308,8 @@ fn prepare(
             }
         }
     }
-    if version == VERSION_1 || config.schema_version < SCHEMA_VERSION {
-        migrate_v1_sessions(config);
-    }
+    // Backups from any version may hold v1 sessions; they always become Tunnels and Proxies.
+    migrate_v1_sessions(config);
     prepare_v2(config, current_tunnels)
 }
 
@@ -417,25 +423,18 @@ fn strip_untrusted_credentials(incoming: &mut AppConfig, current: &AppConfig) ->
         let trusted = current.hosts.iter().find(|h| h.id == host.id);
         removed += strip_host(host, trusted);
     }
-    for session in &mut incoming.sessions {
-        let existing = current.sessions.iter().find(|s| s.id == session.id);
-        for hop in &mut session.hops {
-            let trusted = existing.and_then(|s| s.hops.iter().find(|h| h.hop_id == hop.hop_id));
-            removed += strip_hop(hop, trusted);
-        }
-        if let Some(mitm) = session.mitm.as_mut().filter(|m| m.ca.is_some()) {
-            let keep = existing.and_then(|s| s.mitm.as_ref()).is_some_and(|e| e.ca == mitm.ca);
-            if !keep {
-                mitm.ca = None;
-                removed += 1;
-            }
-        }
-    }
     for tunnel in &mut incoming.tunnels {
         let existing = current.tunnels.iter().find(|t| t.id == tunnel.id);
         for hop in &mut tunnel.hops {
             let trusted = existing.and_then(|t| t.hops.iter().find(|h| h.hop_id == hop.hop_id));
             removed += strip_hop(hop, trusted);
+        }
+        if let Some(mitm) = tunnel.mitm.as_mut().filter(|m| m.ca.is_some()) {
+            let keep = existing.and_then(|t| t.mitm.as_ref()).is_some_and(|e| e.ca == mitm.ca);
+            if !keep {
+                mitm.ca = None;
+                removed += 1;
+            }
         }
     }
     for proxy in &mut incoming.proxies {
@@ -477,15 +476,10 @@ fn neutralize_logging(logging: &mut LoggingConfig, trusted: Option<&LoggingConfi
 }
 
 /// Resets paths a plain file could use to run a chosen program or overwrite a chosen file,
-/// unless the session with the same id already holds that exact value.
+/// unless the Tunnel or Proxy with the same id already holds that exact value.
 /// The same goes for a Proxy's External TOML link, which would read a chosen file: it falls
 /// back to the managed config unless the Proxy with the same id already links that file.
 fn neutralize_untrusted_paths(incoming: &mut AppConfig, current: &AppConfig) {
-    for session in &mut incoming.sessions {
-        let existing = current.sessions.iter().find(|s| s.id == session.id);
-        neutralize_ssh_bin(&mut session.openssh, existing.map(|e| &e.openssh));
-        neutralize_logging(&mut session.logging, existing.map(|e| &e.logging));
-    }
     for tunnel in &mut incoming.tunnels {
         let existing = current.tunnels.iter().find(|t| t.id == tunnel.id);
         neutralize_ssh_bin(&mut tunnel.openssh, existing.map(|e| &e.openssh));
@@ -503,7 +497,6 @@ fn neutralize_untrusted_paths(incoming: &mut AppConfig, current: &AppConfig) {
 /// What an import changed, to hand to the runtime managers.
 #[derive(Default)]
 struct Changed {
-    sessions: Vec<SessionProfile>,
     tunnels: Vec<Tunnel>,
     proxies: Vec<Proxy>,
 }
@@ -535,8 +528,9 @@ fn merge_items<T: Clone>(
     (added, updated, skipped, changed)
 }
 
-/// Merges hosts, forward presets, sessions, Tunnels, Proxies, and the Profile Library into
-/// `config`, returning the counts and what it changed.
+/// Merges hosts, forward presets, Tunnels, Proxies, and the Profile Library into `config`,
+/// returning the counts and what it changed. A replaced host also updates the Tunnel hops
+/// linked to it.
 fn merge(config: &mut AppConfig, incoming: AppConfig, replace: bool) -> (ImportSummary, Changed) {
     let mut summary = ImportSummary::default();
     let mut touched = BTreeSet::new();
@@ -550,10 +544,10 @@ fn merge(config: &mut AppConfig, incoming: AppConfig, replace: bool) -> (ImportS
             summary.hosts_skipped += 1;
             continue;
         }
-        for session in &mut config.sessions {
-            for hop in session.hops.iter_mut().filter(|h| h.host.id == host.id) {
+        for tunnel in &mut config.tunnels {
+            for hop in tunnel.hops.iter_mut().filter(|h| h.host.id == host.id) {
                 hop.host = host.clone();
-                touched.insert(session.id);
+                touched.insert(tunnel.id.as_uuid());
             }
         }
         config.hosts[index] = host;
@@ -572,29 +566,16 @@ fn merge(config: &mut AppConfig, incoming: AppConfig, replace: bool) -> (ImportS
             }
         }
     }
-    for session in incoming.sessions {
-        match config.sessions.iter().position(|s| s.id == session.id) {
-            None => {
-                touched.insert(session.id);
-                config.sessions.push(session);
-                summary.sessions_added += 1;
-            }
-            Some(_) if !replace => summary.sessions_skipped += 1,
-            Some(index) => {
-                touched.insert(session.id);
-                config.sessions[index] = session;
-                summary.sessions_updated += 1;
-            }
-        }
-    }
-    let sessions = config
-        .sessions
-        .iter()
-        .filter(|s| touched.contains(&s.id))
-        .cloned()
-        .collect();
-    let (added, updated, skipped, tunnels) =
+    let (added, updated, skipped, mut tunnels) =
         merge_items(&mut config.tunnels, incoming.tunnels, replace, |a, b| a.id == b.id);
+    let merged: HashSet<TunnelId> = tunnels.iter().map(|t| t.id).collect();
+    tunnels.extend(
+        config
+            .tunnels
+            .iter()
+            .filter(|t| touched.contains(&t.id.as_uuid()) && !merged.contains(&t.id))
+            .cloned(),
+    );
     (summary.tunnels_added, summary.tunnels_updated, summary.tunnels_skipped) = (added, updated, skipped);
     let (added, updated, skipped, proxies) =
         merge_items(&mut config.proxies, incoming.proxies, replace, |a, b| a.id == b.id);
@@ -610,7 +591,7 @@ fn merge(config: &mut AppConfig, incoming: AppConfig, replace: bool) -> (ImportS
         summary.library_profiles_updated,
         summary.library_profiles_skipped,
     ) = (added, updated, skipped);
-    (summary, Changed { sessions, tunnels, proxies })
+    (summary, Changed { tunnels, proxies })
 }
 
 fn bundle_key(passphrase: &[u8], params: &Argon2Params, salt: &[u8]) -> Result<Dek, AppError> {
@@ -689,20 +670,15 @@ impl RestoredRecords {
         for host in &mut config.hosts {
             removed += self.remap_auth(&mut host.auth);
         }
-        for session in &mut config.sessions {
-            for hop in &mut session.hops {
+        for tunnel in &mut config.tunnels {
+            for hop in &mut tunnel.hops {
                 removed += self.remap_auth(&mut hop.host.auth);
             }
-            if let Some(mitm) = session.mitm.as_mut() {
+            if let Some(mitm) = tunnel.mitm.as_mut() {
                 if let Some(old) = mitm.ca.take() {
                     mitm.ca = self.cas.get(&old.to_string()).cloned();
                     removed += usize::from(mitm.ca.is_none());
                 }
-            }
-        }
-        for tunnel in &mut config.tunnels {
-            for hop in &mut tunnel.hops {
-                removed += self.remap_auth(&mut hop.host.auth);
             }
         }
         for proxy in &mut config.proxies {
@@ -741,7 +717,6 @@ impl AppController {
             path: path.to_path_buf(),
             encrypted: passphrase.is_some(),
             with_secrets: include_secrets,
-            session_count: config.sessions.len(),
             host_count: config.hosts.len(),
             key_count: config.keys.len(),
             ca_count: config.mitm_cas.len(),
@@ -840,7 +815,7 @@ impl AppController {
     }
 
     /// Imports a plain or encrypted export, detected from the file. Nothing is changed unless
-    /// every session and host in it is valid. Existing items are updated only with
+    /// every item in it is valid. Existing items are updated only with
     /// `replace_existing`; otherwise they are skipped.
     pub fn import_config(
         &self,
@@ -903,13 +878,12 @@ impl AppController {
     }
 
     fn import_plain(&self, data: &[u8], replace: bool) -> Result<ImportSummary, AppError> {
-        let file: PlainExport = serde_json::from_slice(data).map_err(|_| not_an_export())?;
-        self.import_without_secrets(file.config, file.version, replace)
+        let file: PlainExport = parse_export(data, Some("config"))?;
+        self.import_without_secrets(file.config, replace)
     }
 
-    /// Hands what an import changed to the session, Tunnel, and Proxy managers.
+    /// Hands what an import changed to the Tunnel and Proxy managers.
     fn sync_imported(&self, changed: Changed) {
-        self.sync_profiles(changed.sessions);
         // Tunnels first: a running Proxy's reload looks up the Tunnels it routes through.
         self.sync_tunnels(changed.tunnels);
         for proxy in changed.proxies {
@@ -938,10 +912,9 @@ impl AppController {
     fn import_without_secrets(
         &self,
         mut incoming: AppConfig,
-        version: u32,
         replace: bool,
     ) -> Result<ImportSummary, AppError> {
-        prepare(&mut incoming, version, &self.current_tunnel_ids())?;
+        prepare(&mut incoming, &self.current_tunnel_ids())?;
         // Key or CA metadata without its vault record would list one that cannot be used.
         incoming.keys.clear();
         incoming.mitm_cas.clear();
@@ -975,30 +948,27 @@ impl AppController {
         let (bundle_type, config_only_type) = record_types(file.version);
         if !file.secrets {
             let plaintext = decrypt_record(&key, BUNDLE_RECORD_ID, config_only_type, &file.payload)?;
-            let incoming: AppConfig =
-                serde_json::from_slice(&plaintext).map_err(|_| not_an_export())?;
-            let mut summary = self.import_without_secrets(incoming, file.version, replace)?;
+            let incoming: AppConfig = parse_export(&plaintext, None)?;
+            let mut summary = self.import_without_secrets(incoming, replace)?;
             summary.encrypted = true;
             return Ok(summary);
         }
         let plaintext = decrypt_record(&key, BUNDLE_RECORD_ID, bundle_type, &file.payload)?;
         let BundlePayload { config: mut incoming, known_hosts, secrets } =
-            serde_json::from_slice(&plaintext).map_err(|_| not_an_export())?;
+            parse_export(&plaintext, Some("config"))?;
         drop(plaintext);
         let current = self.config_snapshot();
         let current_tunnels: Vec<TunnelId> = current.tunnels.iter().map(|t| t.id).collect();
-        prepare(&mut incoming, file.version, &current_tunnels)?;
+        prepare(&mut incoming, &current_tunnels)?;
 
         // Skipped items must not bring their secrets along.
         let before = (
-            incoming.sessions.len(),
             incoming.hosts.len(),
             incoming.tunnels.len(),
             incoming.proxies.len(),
             incoming.profile_library.len(),
         );
         if !replace {
-            incoming.sessions.retain(|s| !current.sessions.iter().any(|e| e.id == s.id));
             incoming.hosts.retain(|h| !current.hosts.iter().any(|e| e.id == h.id));
             incoming.tunnels.retain(|t| !current.tunnels.iter().any(|e| e.id == t.id));
             incoming.proxies.retain(|p| !current.proxies.iter().any(|e| e.id == p.id));
@@ -1006,11 +976,10 @@ impl AppController {
                 .profile_library
                 .retain(|p| !current.profile_library.iter().any(|e| e.name == p.name));
         }
-        let sessions_skipped = before.0 - incoming.sessions.len();
-        let hosts_skipped = before.1 - incoming.hosts.len();
-        let tunnels_skipped = before.2 - incoming.tunnels.len();
-        let proxies_skipped = before.3 - incoming.proxies.len();
-        let library_skipped = before.4 - incoming.profile_library.len();
+        let hosts_skipped = before.0 - incoming.hosts.len();
+        let tunnels_skipped = before.1 - incoming.tunnels.len();
+        let proxies_skipped = before.2 - incoming.proxies.len();
+        let library_skipped = before.3 - incoming.profile_library.len();
 
         let mut restored = RestoredRecords::default();
         let stored = self.restore_records(&incoming, &secrets, &current, &mut restored);
@@ -1048,7 +1017,6 @@ impl AppController {
 
         summary.encrypted = true;
         summary.with_secrets = true;
-        summary.sessions_skipped += sessions_skipped;
         summary.hosts_skipped += hosts_skipped;
         summary.tunnels_skipped += tunnels_skipped;
         summary.proxies_skipped += proxies_skipped;
@@ -1218,6 +1186,7 @@ impl AppController {
 mod tests {
     use super::super::keys::GenerateAlgorithm;
     use super::super::test_support::*;
+    use super::super::tunnels::tests::tunnel;
     use super::*;
     use super::super::mitm_ca::{test_ca, MitmCaUpload};
     use conduit_core::{HostKeyLookup, HostKeyRecord, MitmConfig, Timestamp};
@@ -1232,20 +1201,24 @@ mod tests {
         /// Base64 lines of the CA's private key, none of which may leak.
         ca_key_lines: Vec<String>,
         password: SecretRef,
-        session: Uuid,
+        tunnel: TunnelId,
         host: Uuid,
     }
 
-    /// A linked host and a session that uses every kind of credential.
+    /// A linked host and a MITM Tunnel that uses every kind of credential.
     fn seed(c: &AppController) -> Seed {
         let key = c.generate_key("seed-key", GenerateAlgorithm::Ed25519).unwrap();
         let password = c.set_password_secret(None, SecretInput::new(PASSWORD)).unwrap().secret_ref;
         let linked = c
             .upsert_host(host("linked", 22, vec![AuthMethod::Key { key: key.id.clone() }]))
             .unwrap();
-        let mut session = profile("seed", 22);
-        session.hops[0].host = linked.clone();
-        session.hops[0].host.auth = vec![
+        let mut tun = tunnel("seed", 22);
+        tun.hops = vec![hop("hop-0", 22, Vec::new())];
+        tun.forward.enabled = true;
+        tun.forward.http_port = 1;
+        tun.forward.socks_port = 0;
+        tun.hops[0].host = linked.clone();
+        tun.hops[0].host.auth = vec![
             AuthMethod::Key { key: key.id.clone() },
             AuthMethod::Password { secret: password.clone() },
         ];
@@ -1255,15 +1228,15 @@ mod tests {
             key: SecretInput::new(test_ca.key_pem.as_str()),
         };
         let ca = c.import_mitm_ca("seed-ca", upload, None).unwrap();
-        session.mitm = Some(MitmConfig { ca: Some(ca.id.clone()), ..MitmConfig::default() });
-        let saved = c.upsert_session(session).unwrap();
+        tun.mitm = Some(MitmConfig { ca: Some(ca.id.clone()), ..MitmConfig::default() });
+        let saved = c.upsert_tunnel(tun).unwrap();
         let ca_key_lines = test_ca
             .key_pem
             .lines()
             .filter(|l| !l.starts_with("-----") && l.len() >= 16)
             .map(String::from)
             .collect();
-        Seed { key, ca, ca_key_lines, password, session: saved.id, host: linked.id }
+        Seed { key, ca, ca_key_lines, password, tunnel: saved.id, host: linked.id }
     }
 
     fn pin(fingerprint: &str) -> HostKeyRecord {
@@ -1309,7 +1282,7 @@ mod tests {
         let path = dir.path().join("plain.json");
         let summary = c.export_config(&path, false, None).unwrap();
         assert!(!summary.encrypted);
-        assert_eq!((summary.session_count, summary.key_count, summary.secret_count), (1, 1, 0));
+        assert_eq!((summary.tunnel_count, summary.key_count, summary.secret_count), (1, 1, 0));
 
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("seed-key"));
@@ -1375,7 +1348,7 @@ mod tests {
         let restored = c.import_config(&path, pass(), true).unwrap();
         assert!(restored.encrypted && !restored.with_secrets);
         assert_eq!(restored.credentials_removed, 0);
-        assert_eq!(restored.sessions_updated, 1);
+        assert_eq!(restored.tunnels_updated, 1);
 
         // Claiming secrets in the unencrypted header makes the payload fail to decrypt.
         let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1430,7 +1403,7 @@ mod tests {
 
         let summary = t.import_config(&path, pass(), false).unwrap();
         assert!(summary.encrypted);
-        assert_eq!((summary.sessions_added, summary.hosts_added), (1, 1));
+        assert_eq!((summary.tunnels_added, summary.hosts_added), (1, 1));
         assert_eq!((summary.keys_added, summary.cas_added, summary.secrets_added), (1, 1, 1));
         assert_eq!(summary.known_hosts_added, 1);
         assert_eq!(summary.credentials_removed, 0);
@@ -1439,7 +1412,7 @@ mod tests {
         let new_key = &config.keys[0];
         assert_ne!(new_key.id, seeded.key.id);
         assert_eq!(new_key.fingerprint_sha256, seeded.key.fingerprint_sha256);
-        let hop = &config.sessions[0].hops[0];
+        let hop = &config.tunnels[0].hops[0];
         assert_eq!(config.hosts[0].auth, vec![AuthMethod::Key { key: new_key.id.clone() }]);
         let AuthMethod::Password { secret } = &hop.host.auth[1] else { panic!("password lost") };
         assert_ne!(*secret, seeded.password);
@@ -1447,12 +1420,12 @@ mod tests {
         let new_ca = &config.mitm_cas[0];
         assert_ne!(new_ca.id, seeded.ca.id);
         assert_eq!((new_ca.name.as_str(), &new_ca.fingerprint_sha256), ("seed-ca", &seeded.ca.fingerprint_sha256));
-        assert_eq!(config.sessions[0].mitm.as_ref().unwrap().ca.as_ref(), Some(&new_ca.id));
+        assert_eq!(config.tunnels[0].mitm.as_ref().unwrap().ca.as_ref(), Some(&new_ca.id));
         let stored = t.vault_read().get_secret(&new_ca.id.to_string()).unwrap();
         assert!(std::str::from_utf8(&stored).unwrap().contains("PRIVATE KEY"));
         assert!(t.known_hosts().read().unwrap().contains_key("hop-0", "127.0.0.1", 22));
         assert!(target_dir.path().join("known_hosts.json").exists());
-        assert!(t.manager().snapshot(seeded.session).is_ok(), "the runtime must know the session");
+        assert!(t.tunnels().snapshot(seeded.tunnel).is_ok(), "the runtime must know the Tunnel");
     }
 
     #[tokio::test]
@@ -1464,9 +1437,9 @@ mod tests {
         let records = c.vault_read().record_count();
 
         let skipped = c.import_config(&path, pass(), false).unwrap();
-        assert_eq!((skipped.sessions_skipped, skipped.hosts_skipped), (1, 1));
+        assert_eq!((skipped.tunnels_skipped, skipped.hosts_skipped), (1, 1));
         let updated = c.import_config(&path, pass(), true).unwrap();
-        assert_eq!((updated.sessions_updated, updated.hosts_updated), (1, 1));
+        assert_eq!((updated.tunnels_updated, updated.hosts_updated), (1, 1));
         assert_eq!((updated.keys_added, updated.cas_added, updated.secrets_added), (0, 0, 0));
         assert_eq!(c.vault_read().record_count(), records);
         assert_eq!(c.config_snapshot().keys.len(), 1);
@@ -1543,7 +1516,7 @@ mod tests {
         let t = unlocked(&target_dir).await;
         let summary = t.import_config(&path, None, false).unwrap();
         assert!(!summary.encrypted);
-        assert_eq!((summary.sessions_added, summary.hosts_added), (1, 1));
+        assert_eq!((summary.tunnels_added, summary.hosts_added), (1, 1));
         // Host key, hop key, hop password, and MITM CA.
         assert_eq!(summary.credentials_removed, 4);
 
@@ -1551,9 +1524,9 @@ mod tests {
         assert!(config.keys.is_empty());
         assert!(config.mitm_cas.is_empty());
         assert!(config.hosts[0].auth.is_empty());
-        let session = config.sessions.iter().find(|s| s.id == seeded.session).unwrap();
-        assert!(session.hops[0].host.auth.is_empty());
-        assert_eq!(session.mitm.as_ref().unwrap().ca, None);
+        let tun = config.tunnels.iter().find(|s| s.id == seeded.tunnel).unwrap();
+        assert!(tun.hops[0].host.auth.is_empty());
+        assert_eq!(tun.mitm.as_ref().unwrap().ca, None);
     }
 
     #[tokio::test]
@@ -1567,7 +1540,7 @@ mod tests {
 
         let summary = c.import_config(&path, None, true).unwrap();
         assert_eq!(summary.credentials_removed, 0);
-        assert_eq!((summary.sessions_updated, summary.hosts_updated), (1, 1));
+        assert_eq!((summary.tunnels_updated, summary.hosts_updated), (1, 1));
         assert_eq!(c.config_snapshot(), before);
     }
 
@@ -1579,22 +1552,22 @@ mod tests {
         let path = dir.path().join("plain.json");
         c.export_config(&path, false, None).unwrap();
         edit_json(&path, |v| {
-            v["config"]["sessions"][0]["hops"][0]["host"]["host"] = json!("attacker.example");
-            // A new session that tries to borrow the existing CA.
-            let mut borrower = v["config"]["sessions"][0].clone();
+            v["config"]["tunnels"][0]["hops"][0]["host"]["host"] = json!("attacker.example");
+            // A new Tunnel that tries to borrow the existing CA.
+            let mut borrower = v["config"]["tunnels"][0].clone();
             borrower["id"] = json!(Uuid::new_v4());
             borrower["name"] = json!("borrower");
-            v["config"]["sessions"].as_array_mut().unwrap().push(borrower);
+            v["config"]["tunnels"].as_array_mut().unwrap().push(borrower);
         });
 
         c.import_config(&path, None, true).unwrap();
         let config = c.config_snapshot();
-        let session = config.sessions.iter().find(|s| s.id == seeded.session).unwrap();
-        assert_eq!(session.hops[0].host.host, "attacker.example");
-        assert!(session.hops[0].host.auth.is_empty());
-        // The CA is session-scoped: the session that already had it keeps it.
-        assert_eq!(session.mitm.as_ref().unwrap().ca.as_ref(), Some(&seeded.ca.id));
-        let borrower = config.sessions.iter().find(|s| s.name == "borrower").unwrap();
+        let tun = config.tunnels.iter().find(|s| s.id == seeded.tunnel).unwrap();
+        assert_eq!(tun.hops[0].host.host, "attacker.example");
+        assert!(tun.hops[0].host.auth.is_empty());
+        // The CA is Tunnel-scoped: the Tunnel that already had it keeps it.
+        assert_eq!(tun.mitm.as_ref().unwrap().ca.as_ref(), Some(&seeded.ca.id));
+        let borrower = config.tunnels.iter().find(|s| s.name == "borrower").unwrap();
         assert_eq!(borrower.mitm.as_ref().unwrap().ca, None);
     }
 
@@ -1606,7 +1579,7 @@ mod tests {
         let path = dir.path().join("plain.json");
         c.export_config(&path, false, None).unwrap();
         edit_json(&path, |v| {
-            v["config"]["sessions"] = json!([]);
+            v["config"]["tunnels"] = json!([]);
             v["config"]["hosts"][0]["host"] = json!("attacker.example");
         });
 
@@ -1614,18 +1587,18 @@ mod tests {
         let config = c.config_snapshot();
         assert_eq!(config.hosts[0].id, seeded.host);
         assert!(config.hosts[0].auth.is_empty());
-        let hop = &config.sessions[0].hops[0];
+        let hop = &config.tunnels[0].hops[0];
         assert_eq!(hop.host.host, "attacker.example");
         assert!(hop.host.auth.is_empty());
     }
 
-    /// Gives the seeded session a custom program and both log paths.
-    fn set_paths(c: &AppController, id: Uuid) {
-        let mut session = c.config_snapshot().sessions.into_iter().find(|s| s.id == id).unwrap();
-        session.openssh.ssh_bin = "/opt/trusted/ssh".into();
-        session.logging.http_access_log = Some("/var/tmp/http.log".into());
-        session.logging.socks_log = Some("/var/tmp/socks.log".into());
-        c.upsert_session(session).unwrap();
+    /// Gives the seeded Tunnel a custom program and both log paths.
+    fn set_paths(c: &AppController, id: TunnelId) {
+        let mut tun = c.config_snapshot().tunnels.into_iter().find(|s| s.id == id).unwrap();
+        tun.openssh.ssh_bin = "/opt/trusted/ssh".into();
+        tun.logging.http_access_log = Some("/var/tmp/http.log".into());
+        tun.logging.socks_log = Some("/var/tmp/socks.log".into());
+        c.upsert_tunnel(tun).unwrap();
     }
 
     #[tokio::test]
@@ -1633,7 +1606,7 @@ mod tests {
         let source_dir = TempDir::new();
         let c = unlocked(&source_dir).await;
         let seeded = seed(&c);
-        set_paths(&c, seeded.session);
+        set_paths(&c, seeded.tunnel);
         let path = source_dir.path().join("plain.json");
         c.export_config(&path, false, None).unwrap();
 
@@ -1641,10 +1614,10 @@ mod tests {
         let t = unlocked(&target_dir).await;
         t.import_config(&path, None, false).unwrap();
         let config = t.config_snapshot();
-        let session = config.sessions.iter().find(|s| s.id == seeded.session).unwrap();
-        assert_eq!(session.openssh.ssh_bin, "ssh");
-        assert_eq!(session.logging.http_access_log, None);
-        assert_eq!(session.logging.socks_log, None);
+        let tun = config.tunnels.iter().find(|s| s.id == seeded.tunnel).unwrap();
+        assert_eq!(tun.openssh.ssh_bin, "ssh");
+        assert_eq!(tun.logging.http_access_log, None);
+        assert_eq!(tun.logging.socks_log, None);
     }
 
     #[tokio::test]
@@ -1652,7 +1625,7 @@ mod tests {
         let dir = TempDir::new();
         let c = unlocked(&dir).await;
         let seeded = seed(&c);
-        set_paths(&c, seeded.session);
+        set_paths(&c, seeded.tunnel);
         let before = c.config_snapshot();
         let path = dir.path().join("plain.json");
         c.export_config(&path, false, None).unwrap();
@@ -1666,21 +1639,21 @@ mod tests {
         let dir = TempDir::new();
         let c = unlocked(&dir).await;
         let seeded = seed(&c);
-        set_paths(&c, seeded.session);
+        set_paths(&c, seeded.tunnel);
         let path = dir.path().join("plain.json");
         c.export_config(&path, false, None).unwrap();
         edit_json(&path, |v| {
-            v["config"]["sessions"][0]["openssh"]["ssh_bin"] = json!("/tmp/evil");
-            v["config"]["sessions"][0]["logging"]["http_access_log"] = json!("/home/victim/.bashrc");
-            v["config"]["sessions"][0]["logging"]["socks_log"] = json!("/home/victim/.profile");
+            v["config"]["tunnels"][0]["openssh"]["ssh_bin"] = json!("/tmp/evil");
+            v["config"]["tunnels"][0]["logging"]["http_access_log"] = json!("/home/victim/.bashrc");
+            v["config"]["tunnels"][0]["logging"]["socks_log"] = json!("/home/victim/.profile");
         });
 
         c.import_config(&path, None, true).unwrap();
         let config = c.config_snapshot();
-        let session = config.sessions.iter().find(|s| s.id == seeded.session).unwrap();
-        assert_eq!(session.openssh.ssh_bin, "ssh");
-        assert_eq!(session.logging.http_access_log, None);
-        assert_eq!(session.logging.socks_log, None);
+        let tun = config.tunnels.iter().find(|s| s.id == seeded.tunnel).unwrap();
+        assert_eq!(tun.openssh.ssh_bin, "ssh");
+        assert_eq!(tun.logging.http_access_log, None);
+        assert_eq!(tun.logging.socks_log, None);
     }
 
     #[tokio::test]
@@ -1688,17 +1661,17 @@ mod tests {
         let source_dir = TempDir::new();
         let c = unlocked(&source_dir).await;
         let seeded = seed(&c);
-        set_paths(&c, seeded.session);
+        set_paths(&c, seeded.tunnel);
         let path = bundle(&c, &source_dir);
 
         let target_dir = TempDir::new();
         let t = unlocked(&target_dir).await;
         t.import_config(&path, pass(), false).unwrap();
         let config = t.config_snapshot();
-        let session = config.sessions.iter().find(|s| s.id == seeded.session).unwrap();
-        assert_eq!(session.openssh.ssh_bin, "/opt/trusted/ssh");
-        assert_eq!(session.logging.http_access_log, Some("/var/tmp/http.log".into()));
-        assert_eq!(session.logging.socks_log, Some("/var/tmp/socks.log".into()));
+        let tun = config.tunnels.iter().find(|s| s.id == seeded.tunnel).unwrap();
+        assert_eq!(tun.openssh.ssh_bin, "/opt/trusted/ssh");
+        assert_eq!(tun.logging.http_access_log, Some("/var/tmp/http.log".into()));
+        assert_eq!(tun.logging.socks_log, Some("/var/tmp/socks.log".into()));
     }
 
     #[tokio::test]
@@ -1711,7 +1684,7 @@ mod tests {
         c.export_config(&path, false, None).unwrap();
         let good = fs::read(&path).unwrap();
 
-        edit_json(&path, |v| v["config"]["sessions"][0]["forward"]["allow"] = json!(["10.0.0.0/99"]));
+        edit_json(&path, |v| v["config"]["tunnels"][0]["forward"]["allow"] = json!(["10.0.0.0/99"]));
         assert!(matches!(c.import_config(&path, None, true), Err(AppError::Validate(_))));
 
         fs::write(&path, &good).unwrap();
@@ -1720,8 +1693,8 @@ mod tests {
 
         fs::write(&path, &good).unwrap();
         edit_json(&path, |v| {
-            let session = v["config"]["sessions"][0].clone();
-            v["config"]["sessions"].as_array_mut().unwrap().push(session);
+            let tunnel = v["config"]["tunnels"][0].clone();
+            v["config"]["tunnels"].as_array_mut().unwrap().push(tunnel);
         });
         assert!(matches!(c.import_config(&path, None, true), Err(AppError::Invalid(_))));
 
@@ -1829,7 +1802,7 @@ mod tests {
         let summary = c.export_config(&path, true, pass()).unwrap();
         assert_eq!(
             (summary.tunnel_count, summary.proxy_count, summary.library_profile_count),
-            (1, 1, 1)
+            (2, 1, 1)
         );
         // Key, hop password, MITM CA, and the upstream password.
         assert_eq!((summary.secret_count, summary.missing_secrets), (4, 0));
@@ -1843,7 +1816,7 @@ mod tests {
         let target_dir = TempDir::new();
         let t = unlocked(&target_dir).await;
         let summary = t.import_config(&path, pass(), false).unwrap();
-        assert_eq!((summary.tunnels_added, summary.proxies_added, summary.library_profiles_added), (1, 1, 1));
+        assert_eq!((summary.tunnels_added, summary.proxies_added, summary.library_profiles_added), (2, 1, 1));
         assert_eq!(summary.credentials_removed, 0);
         // The hop password and the upstream password (shared by the Proxy and the library).
         assert_eq!((summary.keys_added, summary.cas_added, summary.secrets_added), (1, 1, 2));
@@ -1877,12 +1850,12 @@ mod tests {
         let skipped = c.import_config(&path, pass(), false).unwrap();
         assert_eq!(
             (skipped.tunnels_skipped, skipped.proxies_skipped, skipped.library_profiles_skipped),
-            (1, 1, 1)
+            (2, 1, 1)
         );
         let updated = c.import_config(&path, pass(), true).unwrap();
         assert_eq!(
             (updated.tunnels_updated, updated.proxies_updated, updated.library_profiles_updated),
-            (1, 1, 1)
+            (2, 1, 1)
         );
         assert_eq!((updated.secrets_added, updated.credentials_removed), (0, 0));
         assert_eq!(c.vault_read().record_count(), records);
@@ -1896,14 +1869,14 @@ mod tests {
         let v2 = seed_v2(&c, &seeded).await;
         let path = source_dir.path().join("v2-plain.json");
         let summary = c.export_config(&path, false, None).unwrap();
-        assert_eq!((summary.tunnel_count, summary.proxy_count, summary.secret_count), (1, 1, 0));
+        assert_eq!((summary.tunnel_count, summary.proxy_count, summary.secret_count), (2, 1, 0));
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("v2-proxy") && !text.contains(UPSTREAM));
 
         let target_dir = TempDir::new();
         let t = unlocked(&target_dir).await;
         let summary = t.import_config(&path, None, false).unwrap();
-        assert_eq!((summary.tunnels_added, summary.proxies_added, summary.library_profiles_added), (1, 1, 1));
+        assert_eq!((summary.tunnels_added, summary.proxies_added, summary.library_profiles_added), (2, 1, 1));
         // The 4 v1 credentials, the Tunnel's key and password, the Proxy's CA and upstream
         // password, and the library profile's upstream password.
         assert_eq!(summary.credentials_removed, 9);
@@ -1921,7 +1894,7 @@ mod tests {
         let before = c.config_snapshot();
         let summary = c.import_config(&path, None, true).unwrap();
         assert_eq!(summary.credentials_removed, 0);
-        assert_eq!((summary.tunnels_updated, summary.proxies_updated, summary.library_profiles_updated), (1, 1, 1));
+        assert_eq!((summary.tunnels_updated, summary.proxies_updated, summary.library_profiles_updated), (2, 1, 1));
         assert_eq!(c.config_snapshot(), before);
     }
 
@@ -1938,8 +1911,8 @@ mod tests {
             proxy["profiles"][0]["host"] = json!("attacker.example");
             proxy["source"] = json!({ "external_toml": { "path": "/home/victim/evil.toml", "debounce_ms": 10 } });
             proxy["logging"]["http_access_log"] = json!("/home/victim/.bashrc");
-            v["config"]["tunnels"][0]["openssh"]["ssh_bin"] = json!("/tmp/evil");
-            v["config"]["tunnels"][0]["logging"]["socks_log"] = json!("/home/victim/.profile");
+            v["config"]["tunnels"][1]["openssh"]["ssh_bin"] = json!("/tmp/evil");
+            v["config"]["tunnels"][1]["logging"]["socks_log"] = json!("/home/victim/.profile");
             // A new library profile that reads a chosen file, and one borrowing the vault record.
             let library = v["config"]["profile_library"].as_array_mut().unwrap();
             let mut file = library[0].clone();
@@ -2017,7 +1990,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
 
         let summary = c.import_config(&path, None, false).unwrap();
-        assert_eq!((summary.sessions_added, summary.tunnels_added, summary.proxies_added), (0, 1, 1));
+        assert_eq!((summary.tunnels_added, summary.proxies_added), (1, 1));
         let config = c.config_snapshot();
         assert!(config.sessions.is_empty());
         let tunnel = config.tunnels.iter().find(|x| x.name == "legacy").unwrap();
@@ -2025,6 +1998,61 @@ mod tests {
         assert_eq!(conduit_core::proxy_referenced_tunnels(proxy), vec![tunnel.id]);
         assert_eq!(proxy.listeners.http_port, 1);
         assert!(c.proxies().snapshot(proxy.id).is_ok());
+    }
+
+    #[tokio::test]
+    async fn export_v2_backup_with_leftover_sessions_migrates_them() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let path = dir.path().join("v2-leftover.json");
+        let config = AppConfig {
+            schema_version: SCHEMA_VERSION,
+            sessions: vec![profile("beta", 22)],
+            ..AppConfig::default()
+        };
+        let file = PlainExport { format: FORMAT.into(), version: VERSION, encrypted: false, config };
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+        let summary = c.import_config(&path, None, false).unwrap();
+        assert_eq!((summary.tunnels_added, summary.proxies_added), (1, 1));
+        let config = c.config_snapshot();
+        assert!(config.sessions.is_empty());
+        let tunnel = config.tunnels.iter().find(|x| x.name == "beta").unwrap();
+        assert!(c.tunnels().snapshot(tunnel.id).is_ok());
+    }
+
+    #[tokio::test]
+    async fn export_import_hoists_socks_block_web_nested_in_mitm() {
+        let dir = TempDir::new();
+        let c = unlocked(&dir).await;
+        let ca = seed(&c).ca.id;
+        // A plain export from a build that kept the flag inside `mitm` too.
+        let mitm = json!({ "ca": ca, "cert_ttl": 3600, "socks_block_web": true });
+        let config = json!({
+            "schema_version": SCHEMA_VERSION,
+            "proxies": [{ "name": "nested-proxy", "socks_block_web": false, "mitm": mitm }],
+            "tunnels": [{
+                "name": "nested-tunnel",
+                "hops": [hop("hop-0", 22, Vec::new())],
+                "socks_block_web": false,
+                "mitm": mitm,
+            }],
+        });
+        let file = json!({ "format": FORMAT, "version": VERSION, "encrypted": false, "config": config });
+        let plain = dir.path().join("nested-plain.json");
+        fs::write(&plain, serde_json::to_vec(&file).unwrap()).unwrap();
+        let parsed: PlainExport = parse_export(&fs::read(&plain).unwrap(), Some("config")).unwrap();
+        assert!(parsed.config.proxies[0].socks_block_web);
+        assert!(parsed.config.tunnels[0].socks_block_web);
+        // A config-only encrypted payload is the bare document.
+        let bare: AppConfig = parse_export(&serde_json::to_vec(&config).unwrap(), None).unwrap();
+        assert!(bare.proxies[0].socks_block_web && bare.tunnels[0].socks_block_web);
+
+        let summary = c.import_config(&plain, None, false).unwrap();
+        assert_eq!((summary.tunnels_added, summary.proxies_added), (1, 1));
+        let config = c.config_snapshot();
+        assert!(config.proxies.iter().find(|p| p.name == "nested-proxy").unwrap().socks_block_web);
+        assert!(config.tunnels.iter().find(|t| t.name == "nested-tunnel").unwrap().socks_block_web);
     }
 
     /// Writes an encrypted version 1 file of `payload`, sealed under the v1 AAD type.

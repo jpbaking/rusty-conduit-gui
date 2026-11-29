@@ -679,8 +679,6 @@ pub struct MitmConfig {
     #[serde(default = "default_cert_cache_max_entries")]
     pub cert_cache_max_entries: usize,
     #[serde(default)]
-    pub socks_block_web: bool,
-    #[serde(default)]
     pub upstream_tls_mode: MitmUpstreamTlsMode,
     /// Domain, `*.domain`, IP, or CIDR rules; used only in [`MitmUpstreamTlsMode::Allowlist`].
     #[serde(default)]
@@ -697,7 +695,6 @@ impl Default for MitmConfig {
             ca: None,
             cert_ttl: default_cert_ttl(),
             cert_cache_max_entries: default_cert_cache_max_entries(),
-            socks_block_web: false,
             upstream_tls_mode: MitmUpstreamTlsMode::Strict,
             insecure_hosts: Vec::new(),
             bypass_hosts: Vec::new(),
@@ -828,6 +825,10 @@ pub struct SessionProfile {
     pub port_forwards: Vec<PortForward>,
     #[serde(default)]
     pub mitm: Option<MitmConfig>,
+    /// Block HTTP/HTTPS over SOCKS. Saved sessions nest it as `mitm.socks_block_web`;
+    /// [`crate::hoist_nested_socks_block_web`] moves it here when they are loaded.
+    #[serde(default)]
+    pub socks_block_web: bool,
     #[serde(default)]
     pub tunnel: TunnelConfig,
     #[serde(default)]
@@ -853,6 +854,7 @@ impl Default for SessionProfile {
             reverse: ReverseConfig::default(),
             port_forwards: Vec::new(),
             mitm: None,
+            socks_block_web: false,
             tunnel: TunnelConfig::default(),
             logging: LoggingConfig::default(),
             openssh: OpenSshOptions::default(),
@@ -884,7 +886,9 @@ impl SessionProfile {
 pub struct AppConfig {
     #[serde(default)]
     pub schema_version: u32,
-    #[serde(default)]
+    /// v1 sessions, read only so the startup migration can convert them into Tunnels and
+    /// Proxies. Always empty after loading, and never written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionProfile>,
     #[serde(default)]
     pub hosts: Vec<HostProfile>,
@@ -1077,9 +1081,10 @@ mod tests {
         }"#;
         let mitm: MitmConfig = serde_json::from_str(json).unwrap();
         assert_eq!(mitm.ca, None);
-        assert_eq!((mitm.cert_ttl.as_secs(), mitm.socks_block_web), (3600, true));
+        assert_eq!(mitm.cert_ttl.as_secs(), 3600);
         let saved = serde_json::to_string(&mitm).unwrap();
         assert!(!saved.contains("ca_mode") && !saved.contains("passphrase"), "{saved}");
+        assert!(!saved.contains("socks_block_web"), "{saved}");
         assert_eq!(mitm.upstream_tls_mode, MitmUpstreamTlsMode::Strict);
         assert!(mitm.insecure_hosts.is_empty());
     }

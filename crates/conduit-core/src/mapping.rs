@@ -69,8 +69,8 @@ pub struct EngineConfig {
     pub mitm_enabled: bool,
     /// MITM leaf settings; `ca` is always `None` (the runtime loads the CA from the vault).
     pub mitm_options: MitmOptions,
-    /// Block plain web traffic over SOCKS while MITM is on.
-    pub socks_block_web_in_mitm: bool,
+    /// Block HTTP/HTTPS over SOCKS on the forward and reverse listeners.
+    pub socks_block_web: bool,
     pub log_level: LogLevel,
     pub log_format: LogFormat,
     pub http_access_log: Option<PathBuf>,
@@ -227,7 +227,7 @@ pub fn to_engine_config(profile: &SessionProfile) -> Result<EngineConfig, Mappin
         keepalive,
         mitm_enabled: profile.mitm.is_some(),
         mitm_options,
-        socks_block_web_in_mitm: profile.mitm.as_ref().is_some_and(|m| m.socks_block_web),
+        socks_block_web: profile.socks_block_web,
         log_level,
         log_format,
         http_access_log: profile.logging.http_access_log.clone(),
@@ -340,12 +340,12 @@ mod tests {
             ca: Some(MitmCaId::new()),
             cert_ttl: Duration::from_secs(600),
             cert_cache_max_entries: 50,
-            socks_block_web: true,
             ..crate::MitmConfig::default()
         });
+        p.socks_block_web = true;
         let cfg = to_engine_config(&p).unwrap();
         assert!(cfg.mitm_enabled);
-        assert!(cfg.socks_block_web_in_mitm);
+        assert!(cfg.socks_block_web);
         // The CA is loaded in memory by the runtime, never from a path.
         assert!(cfg.mitm_options.ca.is_none());
         assert!(cfg.mitm_options.passphrase.is_none());
@@ -397,7 +397,7 @@ mod tests {
     fn mitm_is_off_without_a_mitm_config() {
         let cfg = to_engine_config(&profile()).unwrap();
         assert!(!cfg.mitm_enabled);
-        assert!(!cfg.socks_block_web_in_mitm);
+        assert!(!cfg.socks_block_web);
         assert!(cfg.mitm_options.ca.is_none());
         assert_eq!(cfg.mitm_options.cert_ttl, DEFAULT_MITM_CERT_TTL);
         assert_eq!(cfg.mitm_options.cert_cache_max, DEFAULT_MITM_CERT_CACHE_MAX);

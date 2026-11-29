@@ -5,19 +5,15 @@
 
   interface Props {
     pending: PendingHostKey;
-    /** `tunnel`: `pending.sessionId` is a running Tunnel's id. */
-    kind?: "session" | "tunnel";
   }
 
-  let { pending, kind = "session" }: Props = $props();
+  let { pending }: Props = $props();
 
   let busy = $state(false);
   let error = $state<string | null>(null);
 
   const hops = $derived(
-    (kind === "tunnel"
-      ? store.tunnels.find((t) => t.profile.id === pending.sessionId)?.profile.hops
-      : store.sessions.find((s) => s.profile.id === pending.sessionId)?.profile.hops) ?? [],
+    store.tunnels.find((t) => t.profile.id === pending.tunnelId)?.profile.hops ?? [],
   );
   const hop = $derived(hops.find((entry) => entry.hop_id === pending.prompt.hop_id));
   const hopName = $derived(hop?.name || pending.prompt.host);
@@ -25,7 +21,7 @@
   /** Sends exactly the fingerprint on screen, so a changed key cannot be approved unseen. */
   async function decide(approve: boolean) {
     if (busy) return;
-    const { sessionId, prompt, source } = pending;
+    const { tunnelId, prompt, source } = pending;
     if (source === "test" && !approve) {
       store.rejectTestedHostKey();
       return;
@@ -37,13 +33,8 @@
         await store.trustTestedHostKey(prompt.sha256);
         return;
       }
-      if (kind === "tunnel") {
-        await (approve ? api.approveTunnelHostKey(sessionId, prompt.sha256) : api.rejectTunnelHostKey(sessionId));
-        await store.refreshV2();
-        return;
-      }
-      await (approve ? api.approveHostKey(sessionId, prompt.sha256) : api.rejectHostKey(sessionId));
-      await store.refresh();
+      await (approve ? api.approveTunnelHostKey(tunnelId, prompt.sha256) : api.rejectTunnelHostKey(tunnelId));
+      await store.refreshV2();
     } catch (failure) {
       error = errorMessage(failure);
     } finally {
@@ -52,14 +43,14 @@
   }
 </script>
 
-<!-- Escape does nothing for a running session or Tunnel, which waits on the answer. A test can be
+<!-- Escape does nothing for a running Tunnel, which waits on the answer. A test can be
      dismissed, which leaves the key untrusted. -->
 <ModalDialog
   title="Verify host key"
   onDismiss={() => pending.source === "test" && !busy && store.rejectTestedHostKey()}
 >
   <p>
-    <strong>{pending.sessionName}</strong>
+    <strong>{pending.tunnelName}</strong>
     {pending.source === "test" ? "reached a host it has not seen before while testing the chain." : "is connecting to a host it has not seen before."}
   </p>
   <dl class="fact-list">

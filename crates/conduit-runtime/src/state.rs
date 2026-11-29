@@ -115,23 +115,6 @@ impl SessionStatsSnapshot {
     }
 }
 
-/// A point-in-time view of one session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SessionSnapshot {
-    pub id: Uuid,
-    pub name: String,
-    /// `false` when the session is left out of Start All and autostart.
-    pub enabled: bool,
-    pub state: SessionState,
-    pub stats: SessionStatsSnapshot,
-    /// Proxy listeners bound on this computer.
-    pub listeners: Vec<ListenerInfo>,
-    /// Reverse proxy (`-R`) listeners bound on the target host, while connected.
-    pub remote_listeners: Vec<ListenerInfo>,
-    /// Port forwards: local ones once bound, remote ones while connected.
-    pub port_forwards: Vec<ForwardStatus>,
-}
-
 #[derive(Debug)]
 struct CellInner {
     state: SessionState,

@@ -80,7 +80,7 @@
               ? "Backed up without secrets, encrypted."
               : "Backed up without secrets, not encrypted.",
           `${plural(summary.proxy_count, "proxy", "proxies")}, ${plural(summary.tunnel_count, "tunnel")}, ${plural(summary.library_profile_count, "library profile")}.`,
-          `${summary.session_count ? `${plural(summary.session_count, "session")}, ` : ""}${plural(summary.host_count, "host")}, ${plural(summary.key_count, "key")}, ${plural(summary.ca_count, "CA")}.`,
+          `${plural(summary.host_count, "host")}, ${plural(summary.key_count, "key")}, ${plural(summary.ca_count, "CA")}.`,
           ...(withSecrets ? [`${plural(summary.secret_count, "secret")} encrypted.`] : []),
         ];
         if (summary.missing_secrets > 0) {
@@ -106,9 +106,6 @@
       `Proxies: ${summary.proxies_added} added, ${summary.proxies_updated} updated, ${summary.proxies_skipped} skipped.`,
       `Tunnels: ${summary.tunnels_added} added, ${summary.tunnels_updated} updated, ${summary.tunnels_skipped} skipped.`,
       `Profile Library: ${summary.library_profiles_added} added, ${summary.library_profiles_updated} updated, ${summary.library_profiles_skipped} skipped.`,
-      ...(summary.sessions_added + summary.sessions_updated + summary.sessions_skipped > 0
-        ? [`Sessions: ${summary.sessions_added} added, ${summary.sessions_updated} updated, ${summary.sessions_skipped} skipped.`]
-        : []),
       `Hosts: ${summary.hosts_added} added, ${summary.hosts_updated} updated, ${summary.hosts_skipped} skipped.`,
       `Port forward presets: ${summary.presets_added} added, ${summary.presets_updated} updated, ${summary.presets_skipped} skipped.`,
       ...(summary.with_secrets

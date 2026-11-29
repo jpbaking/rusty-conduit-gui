@@ -59,6 +59,7 @@
   import MitmTab from "./MitmTab.svelte";
   import ProxyImportExportTab from "./ProxyImportExportTab.svelte";
   import ProxyListenersTab from "./ProxyListenersTab.svelte";
+  import SocksBlockWebCard from "./SocksBlockWebCard.svelte";
   import ProxyLoggingTab from "./ProxyLoggingTab.svelte";
   import ProxyProfilesTab from "./ProxyProfilesTab.svelte";
   import ProxyRoutingTab from "./ProxyRoutingTab.svelte";
@@ -336,6 +337,10 @@
       </div>
       <div class="tab-panel" role="tabpanel" id={panelId(LISTENERS_TAB)} aria-labelledby={tabId(LISTENERS_TAB)} hidden={activeTab !== LISTENERS_TAB}>
         <ProxyListenersTab />
+        <SocksBlockWebCard
+          checked={proxy.socks_block_web}
+          onToggle={(socks_block_web) => store.updateProxyDraft((p) => ({ ...p, socks_block_web }))}
+        />
       </div>
       <div class="tab-panel" role="tabpanel" id={panelId(FILTER_TAB)} aria-labelledby={tabId(FILTER_TAB)} hidden={activeTab !== FILTER_TAB}>
         <FilterEditor
@@ -352,15 +357,8 @@
         <MitmTab
           target={{
             mitm: proxy.mitm,
-            socksBlockWeb: proxy.socks_block_web || (proxy.mitm?.socks_block_web ?? false),
             errors,
             set: (mitm) => store.updateProxyDraft((p) => ({ ...p, mitm })),
-            setSocksBlockWeb: (socks_block_web) =>
-              store.updateProxyDraft((p) => ({
-                ...p,
-                socks_block_web,
-                mitm: p.mitm ? { ...p.mitm, socks_block_web } : null,
-              })),
           }}
         />
       </div>

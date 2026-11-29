@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use conduit_core::{
-    AppConfig, AuthMethod, KeyId, KeySource, Proxy, SecretRef, SessionProfile, Timestamp, Tunnel,
+    AppConfig, AuthMethod, KeyId, KeySource, Proxy, SecretRef, Timestamp, Tunnel,
     UpstreamPasswordSource, UpstreamProfile, VaultKeyMeta,
 };
 use conduit_vault::{BackupKey, KeyGenAlgorithm, KeyInfo, VaultError, UPSTREAM_PASSWORD_RECORD};
@@ -24,7 +24,7 @@ pub(super) const PASSWORD_RECORD: &str = "password";
 /// they are deleted on unlock.
 pub(super) const RETIRED_PASSPHRASE_RECORD: &str = "passphrase";
 
-/// A host, session, Tunnel, or Proxy that references a key, secret, CA, or Tunnel.
+/// A host, Tunnel, or Proxy that references a key, secret, CA, or Tunnel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UsageRef {
     pub id: Uuid,
@@ -35,7 +35,6 @@ pub struct UsageRef {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Usage {
     pub hosts: Vec<UsageRef>,
-    pub sessions: Vec<UsageRef>,
     pub tunnels: Vec<UsageRef>,
     pub proxies: Vec<UsageRef>,
     /// Names of Profile Library entries.
@@ -46,7 +45,6 @@ impl Usage {
     /// How many things reference the item.
     pub fn count(&self) -> usize {
         self.hosts.len()
-            + self.sessions.len()
             + self.tunnels.len()
             + self.proxies.len()
             + self.library_profiles.len()
@@ -106,10 +104,9 @@ pub(super) fn edit_upstream_profiles(
     changed
 }
 
-/// Sessions and Tunnels whose hop auth an edit changed.
+/// Tunnels whose hop auth an edit changed.
 #[derive(Default)]
 pub(super) struct AuthChanges {
-    sessions: Vec<SessionProfile>,
     tunnels: Vec<Tunnel>,
 }
 
@@ -147,19 +144,13 @@ fn usage_of(config: &AppConfig, uses: impl Fn(&AuthMethod) -> bool) -> Usage {
         .filter(|h| h.auth.iter().any(&uses))
         .map(|h| UsageRef { id: h.id, name: h.name.clone() })
         .collect();
-    let sessions = config
-        .sessions
-        .iter()
-        .filter(|s| s.hops.iter().any(|hop| hop.host.auth.iter().any(&uses)))
-        .map(|s| UsageRef { id: s.id, name: s.name.clone() })
-        .collect();
     let tunnels = config
         .tunnels
         .iter()
         .filter(|t| t.hops.iter().any(|hop| hop.host.auth.iter().any(&uses)))
         .map(tunnel_ref)
         .collect();
-    Usage { hosts, sessions, tunnels, ..Usage::default() }
+    Usage { hosts, tunnels, ..Usage::default() }
 }
 
 fn key_usage(config: &AppConfig, id: &KeyId) -> Usage {
@@ -172,22 +163,12 @@ fn secret_usage(config: &AppConfig, secret: &SecretRef) -> Usage {
     Usage { proxies: upstream.proxies, library_profiles: upstream.library_profiles, ..hops }
 }
 
-/// Applies `edit` to every host's and hop's auth list, returning the sessions and Tunnels it
-/// changed.
+/// Applies `edit` to every host's and hop's auth list, returning the Tunnels it changed.
 fn edit_auth(config: &mut AppConfig, edit: impl Fn(&mut Vec<AuthMethod>)) -> AuthChanges {
     for host in &mut config.hosts {
         edit(&mut host.auth);
     }
     let mut changed = AuthChanges::default();
-    for session in &mut config.sessions {
-        let before = session.hops.clone();
-        for hop in &mut session.hops {
-            edit(&mut hop.host.auth);
-        }
-        if session.hops != before {
-            changed.sessions.push(session.clone());
-        }
-    }
     for tunnel in &mut config.tunnels {
         let before = tunnel.hops.clone();
         for hop in &mut tunnel.hops {
@@ -247,7 +228,6 @@ pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), AppErr
 
 impl AppController {
     fn sync_auth_changes(&self, changed: AuthChanges) {
-        self.sync_profiles(changed.sessions);
         self.sync_tunnels(changed.tunnels);
     }
 
@@ -564,6 +544,7 @@ impl AppController {
 #[cfg(test)]
 mod tests {
     use super::super::test_support::*;
+    use super::super::tunnels::tests::tunnel;
     use super::*;
 
     fn openssh_pem() -> String {
@@ -581,18 +562,18 @@ mod tests {
     }
 
     fn with_key(c: &AppController, session: &str, host: &str, key: &KeyId) -> (Uuid, Uuid) {
-        let mut s = profile(session, 22);
+        let mut s = tunnel(session, 22);
         s.hops[0].host.auth = vec![AuthMethod::Key { key: key.clone() }];
         let mut h = super::super::test_support::host(host, 22, vec![AuthMethod::Key { key: key.clone() }]);
         h.id = Uuid::new_v4();
-        let ids = (s.id, h.id);
+        let ids = (s.id.as_uuid(), h.id);
         c.mutate_config(|config| {
-            config.sessions.push(s.clone());
+            config.tunnels.push(s.clone());
             config.hosts.push(h);
             Ok(())
         })
         .unwrap();
-        c.sync_profiles([s]);
+        c.sync_tunnels([s]);
         ids
     }
 
@@ -711,7 +692,7 @@ mod tests {
         let view = &c.list_keys()[0];
         assert_eq!(view.used_by, 2);
         assert_eq!(view.usage.hosts[0].name, "hosty");
-        assert_eq!(view.usage.sessions[0].name, "sess");
+        assert_eq!(view.usage.tunnels[0].name, "sess");
     }
 
     #[tokio::test]
@@ -724,7 +705,7 @@ mod tests {
         let refused = c.delete_key(&meta.id, false).unwrap();
         assert!(!refused.deleted);
         assert_eq!(refused.used_by, 2);
-        assert_eq!(refused.usage.sessions[0].name, "sess");
+        assert_eq!(refused.usage.tunnels[0].name, "sess");
         assert_eq!(c.vault_read().record_count(), 1);
 
         assert!(c.delete_key(&meta.id, true).unwrap().deleted);
@@ -732,7 +713,7 @@ mod tests {
         let config = c.config_snapshot();
         assert!(config.keys.is_empty());
         assert!(config.hosts[0].auth.is_empty());
-        assert!(config.sessions[0].hops[0].host.auth.is_empty());
+        assert!(config.tunnels[0].hops[0].host.auth.is_empty());
         assert!(matches!(c.delete_key(&meta.id, true), Err(AppError::NotFound { .. })));
     }
 
@@ -750,10 +731,10 @@ mod tests {
         let c = unlocked(&dir).await;
         let first = c.set_password_secret(None, SecretInput::new("one")).unwrap();
         assert!(first.has_secret);
-        let mut s = profile("s", 22);
+        let mut s = tunnel("s", 22);
         s.hops[0].host.auth = vec![AuthMethod::Password { secret: first.secret_ref.clone() }];
         c.mutate_config(|config| {
-            config.sessions.push(s.clone());
+            config.tunnels.push(s.clone());
             Ok(())
         })
         .unwrap();
@@ -763,7 +744,7 @@ mod tests {
             .unwrap();
         assert_ne!(first.secret_ref, second.secret_ref);
         assert_eq!(
-            c.config_snapshot().sessions[0].hops[0].host.auth,
+            c.config_snapshot().tunnels[0].hops[0].host.auth,
             vec![AuthMethod::Password { secret: second.secret_ref.clone() }]
         );
         assert_eq!(c.vault_read().record_count(), 1);
@@ -791,17 +772,17 @@ mod tests {
         let dir = TempDir::new();
         let c = unlocked(&dir).await;
         let meta = c.set_password_secret(None, SecretInput::new("one")).unwrap();
-        let mut s = profile("pw", 22);
+        let mut s = tunnel("pw", 22);
         s.hops[0].host.auth = vec![AuthMethod::Password { secret: meta.secret_ref.clone() }];
-        c.upsert_session(s).unwrap();
+        c.upsert_tunnel(s).unwrap();
 
         let refused = c.delete_secret(&meta.secret_ref, false).await.unwrap();
         assert!(!refused.deleted);
-        assert_eq!(refused.usage.sessions[0].name, "pw");
+        assert_eq!(refused.usage.tunnels[0].name, "pw");
 
         assert!(c.delete_secret(&meta.secret_ref, true).await.unwrap().deleted);
         assert_eq!(c.vault_read().record_count(), 0);
-        assert!(c.config_snapshot().sessions[0].hops[0].host.auth.is_empty());
+        assert!(c.config_snapshot().tunnels[0].hops[0].host.auth.is_empty());
         assert!(matches!(
             c.delete_secret(&meta.secret_ref, true).await,
             Err(AppError::NotFound { .. })

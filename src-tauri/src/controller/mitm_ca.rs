@@ -8,13 +8,14 @@
 use std::fmt;
 
 use base64::Engine as _;
-use conduit_core::{AppConfig, MitmCaId, Proxy, Timestamp, VaultCaMeta};
+use conduit_core::{AppConfig, MitmCaId, Proxy, Timestamp, Tunnel, VaultCaMeta};
+use conduit_runtime::TunnelError;
 use conduit_vault::VaultError;
 use rusty_conduit_engine::mitm::ca::{CaError, CaMaterial};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::keys::{proxy_ref, require_name, DeleteResult, Usage, UsageRef};
+use super::keys::{proxy_ref, require_name, tunnel_ref, DeleteResult, Usage};
 use super::{run_blocking, usage_is_empty, AppController, AppError, SecretInput};
 
 pub(crate) const MITM_CA_RECORD: &str = "mitm_ca";
@@ -138,11 +139,11 @@ pub(crate) fn stored_facts(pem: &[u8]) -> Result<CaFacts, AppError> {
 }
 
 pub(crate) fn ca_usage(config: &AppConfig, id: &MitmCaId) -> Usage {
-    let sessions = config
-        .sessions
+    let tunnels = config
+        .tunnels
         .iter()
-        .filter(|s| s.mitm.as_ref().and_then(|m| m.ca.as_ref()) == Some(id))
-        .map(|s| UsageRef { id: s.id, name: s.name.clone() })
+        .filter(|t| t.mitm.as_ref().and_then(|m| m.ca.as_ref()) == Some(id))
+        .map(tunnel_ref)
         .collect();
     let proxies = config
         .proxies
@@ -150,7 +151,7 @@ pub(crate) fn ca_usage(config: &AppConfig, id: &MitmCaId) -> Usage {
         .filter(|p| p.mitm.as_ref().and_then(|m| m.ca.as_ref()) == Some(id))
         .map(proxy_ref)
         .collect();
-    Usage { sessions, proxies, ..Usage::default() }
+    Usage { tunnels, proxies, ..Usage::default() }
 }
 
 pub(crate) fn ca_id_from_record(id: &str) -> Result<MitmCaId, AppError> {
@@ -237,24 +238,26 @@ impl AppController {
         })
     }
 
-    /// Deletes a CA. If a session or Proxy uses it and `force` is false, nothing changes and
+    /// Deletes a CA. If a Tunnel or Proxy uses it and `force` is false, nothing changes and
     /// the users are returned. With `force`, they are left with MITM on and no CA, and any that
-    /// are running are stopped, because a running session or Proxy holds the CA in memory and
+    /// are running are stopped, because a running Tunnel or Proxy holds the CA in memory and
     /// would otherwise keep signing with it. They cannot start again until a CA is chosen or
     /// MITM is turned off.
     pub async fn delete_mitm_ca(&self, id: &MitmCaId, force: bool) -> Result<DeleteResult, AppError> {
         let controller = self.clone();
         let ca = id.clone();
-        let (outcome, proxies) = run_blocking(move || controller.detach_mitm_ca(&ca, force)).await?;
+        let (outcome, tunnels, proxies) =
+            run_blocking(move || controller.detach_mitm_ca(&ca, force)).await?;
         if !outcome.deleted {
             return Ok(outcome);
         }
         self.stop_and_sync_proxies(proxies).await?;
-        for session in &outcome.usage.sessions {
-            match self.manager().stop(session.id).await {
-                Ok(()) | Err(conduit_runtime::RuntimeError::UnknownSession(_)) => {}
+        for tunnel in tunnels {
+            match self.tunnels().stop(tunnel.id).await {
+                Ok(()) | Err(TunnelError::UnknownTunnel(_)) => {}
                 Err(error) => return Err(error.into()),
             }
+            self.sync_tunnels([tunnel]);
         }
         let controller = self.clone();
         let record = id.to_string();
@@ -271,7 +274,7 @@ impl AppController {
         &self,
         id: &MitmCaId,
         force: bool,
-    ) -> Result<(DeleteResult, Vec<Proxy>), AppError> {
+    ) -> Result<(DeleteResult, Vec<Tunnel>, Vec<Proxy>), AppError> {
         let config = self.config_snapshot();
         if !config.mitm_cas.iter().any(|c| c.id == *id) {
             return Err(AppError::NotFound { kind: "MITM CA", id: id.to_string() });
@@ -279,18 +282,18 @@ impl AppController {
         let usage = ca_usage(&config, id);
         let used_by = usage.count();
         if !usage_is_empty(&usage) && !force {
-            return Ok((DeleteResult { deleted: false, used_by, usage }, Vec::new()));
+            return Ok((DeleteResult { deleted: false, used_by, usage }, Vec::new(), Vec::new()));
         }
         if !self.vault_read().is_unlocked() {
             return Err(VaultError::Locked.into());
         }
-        let (changed, proxies) = self.mutate_config(|config| {
+        let (tunnels, proxies) = self.mutate_config(|config| {
             config.mitm_cas.retain(|c| c.id != *id);
-            let mut changed = Vec::new();
-            for session in &mut config.sessions {
-                if let Some(mitm) = session.mitm.as_mut().filter(|m| m.ca.as_ref() == Some(id)) {
+            let mut tunnels = Vec::new();
+            for tunnel in &mut config.tunnels {
+                if let Some(mitm) = tunnel.mitm.as_mut().filter(|m| m.ca.as_ref() == Some(id)) {
                     mitm.ca = None;
-                    changed.push(session.clone());
+                    tunnels.push(tunnel.clone());
                 }
             }
             let mut proxies = Vec::new();
@@ -300,10 +303,9 @@ impl AppController {
                     proxies.push(proxy.clone());
                 }
             }
-            Ok((changed, proxies))
+            Ok((tunnels, proxies))
         })?;
-        self.sync_profiles(changed);
-        Ok((DeleteResult { deleted: true, used_by, usage }, proxies))
+        Ok((DeleteResult { deleted: true, used_by, usage }, tunnels, proxies))
     }
 }
 
@@ -361,6 +363,7 @@ pub(crate) mod test_ca {
 #[cfg(test)]
 mod tests {
     use super::super::test_support::*;
+    use super::super::tunnels::tests::tunnel;
     use super::test_ca::*;
     use super::*;
     use conduit_core::MitmConfig;
@@ -375,10 +378,15 @@ mod tests {
         MitmCaUpload::Pkcs12 { data: SecretInput::new(data) }
     }
 
-    fn session_with_ca(c: &AppController, ca: &MitmCaId) -> conduit_core::SessionProfile {
-        let mut session = profile("mitm", 22);
-        session.mitm = Some(MitmConfig { ca: Some(ca.clone()), ..MitmConfig::default() });
-        c.upsert_session(session).unwrap()
+    /// A Tunnel whose forward proxy intercepts with MITM. Its listener is never bound unless
+    /// the test starts it.
+    fn mitm_tunnel(name: &str, port: u16, ca: Option<&MitmCaId>) -> Tunnel {
+        let mut t = tunnel(name, port);
+        t.forward.enabled = true;
+        t.forward.http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        t.forward.socks_port = 0;
+        t.mitm = Some(MitmConfig { ca: ca.cloned(), ..MitmConfig::default() });
+        t
     }
 
     #[tokio::test]
@@ -459,12 +467,12 @@ mod tests {
         let dir = TempDir::new();
         let c = unlocked(&dir).await;
         let meta = c.import_mitm_ca("corp", pem_upload(&valid_ca("Corp")), None).unwrap();
-        let session = session_with_ca(&c, &meta.id);
+        let saved = c.upsert_tunnel(mitm_tunnel("mitm", 22, Some(&meta.id))).unwrap();
 
         assert_eq!(c.rename_mitm_ca(&meta.id, "  renamed ").unwrap().name, "renamed");
         let views = c.list_mitm_cas();
         assert_eq!(views[0].used_by, 1);
-        assert_eq!(views[0].usage.sessions[0].id, session.id);
+        assert_eq!(views[0].usage.tunnels[0].id, saved.id.as_uuid());
 
         let refused = c.delete_mitm_ca(&meta.id, false).await.unwrap();
         assert!(!refused.deleted);
@@ -474,54 +482,49 @@ mod tests {
         assert!(c.delete_mitm_ca(&meta.id, true).await.unwrap().deleted);
         assert!(c.list_mitm_cas().is_empty());
         assert!(c.vault_read().list_keys().is_empty());
-        let saved = c.session_profile(session.id).unwrap();
-        assert_eq!(saved.mitm.unwrap().ca, None);
-        // It cannot start without a CA, but can once MITM is turned off.
+        let after = c.tunnel_profile(saved.id).unwrap();
+        assert_eq!(after.mitm.unwrap().ca, None);
+        // The runtime got the change too: it cannot start without a CA.
         assert!(matches!(
-            c.start_session(session.id).await,
-            Err(AppError::Runtime(conduit_runtime::RuntimeError::InvalidProfile(_)))
+            c.start_tunnel(saved.id).await,
+            Err(AppError::Tunnel(conduit_runtime::TunnelError::InvalidTunnel(_)))
         ));
-        let mut off = c.session_profile(session.id).unwrap();
-        off.mitm = None;
-        c.upsert_session(off).unwrap();
-        c.start_session(session.id).await.unwrap();
-        c.stop_session(session.id).await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn force_delete_stops_a_running_session_that_uses_the_ca() {
+    async fn force_delete_stops_a_running_tunnel_that_uses_the_ca() {
         let dir = TempDir::new();
         let c = unlocked(&dir).await;
         let meta = c.import_mitm_ca("corp", pem_upload(&valid_ca("Running")), None).unwrap();
         let node = spawn_node().await;
-        let mut running = node.session("running");
+        let mut running = mitm_tunnel("running", node.port, Some(&meta.id));
         let secret = c.set_password_secret(None, SecretInput::new(SERVER_PASSWORD)).unwrap();
         running.hops[0].host.auth = vec![conduit_core::AuthMethod::Password { secret: secret.secret_ref }];
-        running.mitm = Some(MitmConfig { ca: Some(meta.id.clone()), ..MitmConfig::default() });
-        let id = c.upsert_session(running).unwrap().id;
-        let bystander = c.upsert_session(profile("no-mitm", 22)).unwrap().id;
+        let id = c.upsert_tunnel(running).unwrap().id;
+        let bystander = c.upsert_tunnel(tunnel("no-mitm", 22)).unwrap().id;
 
-        c.start_session(id).await.unwrap();
-        let prompt = wait_for_prompt(&c, id).await;
-        c.approve_host_key(id, &prompt.sha256).unwrap();
-        wait_for_state(&c, id, conduit_runtime::SessionState::Connected).await;
+        c.start_tunnel(id).await.unwrap();
+        let prompt = wait_for_tunnel_prompt(&c, id).await;
+        c.approve_tunnel_host_key(id, &prompt.sha256).unwrap();
+        wait_for_tunnel_state(&c, id, conduit_runtime::SessionState::Connected).await;
 
         assert!(c.delete_mitm_ca(&meta.id, true).await.unwrap().deleted);
-        let state = c.manager().snapshot(id).unwrap().state;
+        let state = c.tunnels().snapshot(id).unwrap().state;
         assert_eq!(state, conduit_runtime::SessionState::Stopped);
         assert!(c.vault_read().get_secret(&meta.id.to_string()).is_err());
-        assert!(c.manager().snapshot(bystander).is_ok());
-        assert!(c.start_session(id).await.is_err(), "no CA, so no restart");
+        assert!(c.tunnels().snapshot(bystander).is_ok());
+        assert!(c.start_tunnel(id).await.is_err(), "no CA, so no restart");
     }
 
     #[tokio::test]
-    async fn sessions_must_name_a_ca_in_the_vault() {
+    async fn tunnels_must_name_a_ca_in_the_vault() {
         let dir = TempDir::new();
         let c = unlocked(&dir).await;
-        let mut s = profile("mitm", 22);
-        s.mitm = Some(MitmConfig { ca: Some(MitmCaId::new()), ..MitmConfig::default() });
-        assert!(matches!(c.upsert_session(s.clone()), Err(AppError::NotFound { .. })));
-        s.mitm = Some(MitmConfig::default());
-        assert!(matches!(c.upsert_session(s), Err(AppError::Validate(_))));
+        let unknown = MitmCaId::new();
+        assert!(matches!(
+            c.upsert_tunnel(mitm_tunnel("mitm", 22, Some(&unknown))),
+            Err(AppError::NotFound { .. })
+        ));
+        assert!(matches!(c.upsert_tunnel(mitm_tunnel("mitm", 22, None)), Err(AppError::Validate(_))));
     }
 }

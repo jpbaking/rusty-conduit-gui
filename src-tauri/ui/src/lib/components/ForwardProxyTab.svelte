@@ -47,7 +47,7 @@
   }
 
   $effect(() => {
-    const sessionId = ed.selected?.profile.id ?? null;
+    const tunnelId = ed.selected?.profile.id ?? null;
     const { enabled, bind, http_port, socks_port } = forward;
     conflicts = [];
     checkError = null;
@@ -62,7 +62,7 @@
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const report = await api.checkPortConflicts(sessionId, bind, http_port, socks_port);
+        const report = await api.checkPortConflicts(tunnelId, bind, http_port, socks_port);
         if (!cancelled) conflicts = report.conflicts;
       } catch (error) {
         if (!cancelled) checkError = errorMessage(error);

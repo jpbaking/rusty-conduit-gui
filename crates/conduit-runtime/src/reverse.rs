@@ -128,7 +128,7 @@ impl ReverseProxy {
         if let Some(m) = &mitm {
             handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()), false);
         }
-        if cfg.socks_block_web_in_mitm {
+        if cfg.socks_block_web {
             handlers = handlers.with_socks_block_web();
         }
         let handlers: Arc<dyn ProtocolHandlers> = Arc::new(handlers);

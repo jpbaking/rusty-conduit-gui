@@ -1,6 +1,6 @@
 // Pure helpers for editing a session's hop chain.
 
-import type { AuthMethod, HopEntry, HopTestResult, HostProfile, SessionProfile, Uuid } from "./types";
+import type { AuthMethod, HopEntry, HopTestResult, HostProfile, Uuid } from "./types";
 
 export const NIL_UUID: Uuid = "00000000-0000-0000-0000-000000000000";
 
@@ -55,6 +55,3 @@ export function authRefs(auth: readonly AuthMethod[]): string[] {
     typeof method === "object" && "Password" in method ? [method.Password.secret] : [],
   );
 }
-
-export const profileRefs = (profile: SessionProfile): string[] =>
-  profile.hops.flatMap((hop) => authRefs(hop.host.auth));

@@ -1,62 +1,70 @@
-# GOAL — Optimization roadmap Phase 3b for rusty-conduit-gui
+# GOAL — Optimization roadmap Phase 4a: retire the live v1 session stack (M-03)
 
 ## Goal
-- Goal ID: 20261129-optimization-phase3b
-- Outcome: rusty-conduit-gui builds against the current untagged engine (`rev` pin, with the `import` feature), stores Proxy routing in the engine's `Serialize` routing types instead of its own copy (same JSON for the frontend and saved files), imports AirSwitch / ZeroOmega / SwitchyOmega backups through the engine's importer (gaining nested SwitchProfile / VirtualProfile / rule-list flattening and the B-08 fixes, keeping colors and Vault secret extraction), and follows linked switch TOML files with `notify` events instead of 250 ms polling (M-02 consumer side) — with user-visible behavior unchanged except the recorded differences.
-- Done when: the Full verification command exits 0; `Cargo.toml` pins the engine by `rev` (71d62a7bc14ef1bc7de8d58282e6f7c29efc7192, from goal 20261129-engine-import-color); `crates/conduit-core/src/v2_model.rs` defines no routing struct or enum of its own and `v2_mapping.rs` has no routing field-by-field conversion; `airswitch_import.rs` converts through `rusty_conduit_engine::import::convert`; `toml_watcher.rs` has no polling loop; every phase `## Verify` passes.
+- Goal ID: 20261129-retire-v1-runtime
+- Outcome: rusty-conduit-gui runs only the v2 Proxy/Tunnel stack — `SessionManager`, the v1-only half of `runner.rs`, `controller/sessions.rs` session code, the v1 Tauri commands, the v1 tray entries, and the Sessions view with `SessionEditor.svelte` are gone — while saved v1 sessions (schema 1, and leftovers in schema-2 files) still migrate to Tunnels and Proxies at startup and on backup import, the end-to-end behaviors only the v1 suites covered are covered against Tunnels, and `MitmConfig.socks_block_web` is folded into the top-level `socks_block_web` with saved data preserved.
+- Done when: the Full verification command exits 0; `git grep -n -E "SessionManager|SessionEditor|start_session|get_session_logs" -- crates src-tauri ':!src-tauri/ui/dist' ':!*.md'` prints nothing; `crates/conduit-runtime/tests/e2e_runtime.rs` and `openssh_e2e.rs` no longer exist and every behavior they covered has a Tunnel test (phase-0001 evidence lists the mapping); a schema-1 config and a schema-2 config that both still hold sessions load as Tunnels/Proxies (tests); the v2 `MitmConfig` has no `socks_block_web` field and an old config with `mitm.socks_block_web: true` loads with the top-level field set (test); every phase `## Verify` passes.
 - Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0004
+- Last completed phase: phase-0005
 
 ## Execution
 - Execution mode: delegated
 - Planner tier: Claude Code (Fable 5)
-- Executor tier: claude --model ornith --effort high via the herdr-subagent skill
-- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && (cd src-tauri/ui && npm run check && npm test)
+- Executor tier: opencode cliproxyapi/neon (reasoning effort medium) via the herdr-subagent skill; fallback opencode remote-lm/ornith-1.5-35b-a3b-apex-mtp (phases 0001–0003 used claude --model ornith --effort high or the planner)
+- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && (cd src-tauri/ui && npm run check && npm test && npm run build) && git diff --exit-code -- src-tauri/ui/dist
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261129-optimization-phase3b
-- Baseline commit: f0e5d01c209de899cac6089b9e249a2b6e1a8d0c
-- Starting upstream at start: origin/main@f0e5d01c209de899cac6089b9e249a2b6e1a8d0c
+- Work branch: goal/20261129-retire-v1-runtime
+- Baseline commit: ab9cb52f44bd8a5d52bb33fb30f11b15340436c4
+- Starting upstream at start: origin/main@ab9cb52f44bd8a5d52bb33fb30f11b15340436c4
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — Pin the engine by rev; docs; failover-cooldown test
-- [done] phase-0002 — Engine routing types under the GUI's names
-- [done] phase-0003 — The engine's .bak importer behind import_airswitch_bak
-- [done] phase-0004 — notify-driven external TOML watcher
+- [done] phase-0001 — Tunnel end-to-end coverage for what only the v1 suites test
+- [done] phase-0002 — src-tauri and conduit-tray stop using the v1 stack; migrate leftover sessions
+- [done] phase-0003 — Delete SessionManager and the v1 half of runner.rs from conduit-runtime
+- [done] phase-0004 — Remove the Sessions view, SessionEditor, and v1 client code from the UI
+- [done] phase-0005 — Fold MitmConfig.socks_block_web into the top-level field
 
 ## Handoff
-- Current position: completed
+- Current position: completed; accepted by the user and squash-merged into main
 - Next role: planner
 - Next action: none
-- Last verified evidence: Gate D (Full verification exit 0)
+- Last verified evidence: Gate D at 79c2e83 — Full verification exit 0 (clippy clean; cargo test 25/25 result lines ok; PURE_RUST_CRYPTO_OK; RELEASE_CONFIG_OK; tray cfg check OK; npm check 0/0, test 101/101, build OK; dist unchanged); v1 symbol grep empty; e2e_runtime.rs/openssh_e2e.rs absent
 - Blockers: none
 
 ## Review
-- Reviewed by: planner, Claude Code, 2026-11-29
-- Verification result: pass — Full verification exit 0 at the phase-0004 close (clippy clean; 683 tests; PURE_RUST_CRYPTO_OK; RELEASE_CONFIG_OK; tray check; npm check + test); watcher tests also pass on Linux (Docker, inotify)
-- Diff reviewed: f0e5d01..HEAD: each phase diff read as it landed (phases 1-2 compared file by file with the planner trial); 21 non-ledger paths, all within phase Scope: In; 12 Goal-ID commits, no merges; goal Done-when holds (rev 71d62a7 pin with import; no routing struct in v2_model; no routing conversion in v2_mapping; importer through engine convert; watcher event-driven, with polling only as the no-OS-events fallback)
-- Findings: none open. Fixed during execution: README.md line 10 missing from phase-0001 (executor escalated, planner answered); the approve commit left the previous goal's phase-0005/0006 files (removed in a follow-up commit). Accepted: two benign Cargo.lock edge re-resolutions (tempfile → getrandom 0.3.4). Behavior differences: 3 s failover cooldown also in the GUI (engine M-14, user decision); key order inside a Proxy's routing JSON is alphabetical (values unchanged); importer flattens nested SwitchProfile / VirtualProfile / rule lists, applies B-08 fixes, and uses the engine's warning wording; External TOML link mode reacts to file events instead of polling every 250 ms
+- Reviewed by: planner (Claude Opus), Gate D
+- Verification result: Full verification exit 0 at 79c2e83 (clippy clean; cargo test 25/25 result lines ok; PURE_RUST_CRYPTO_OK; RELEASE_CONFIG_OK; tray cfg check OK; npm check 0/0, test 101/101, build OK; git diff --exit-code dist clean)
+- Diff reviewed: ab9cb52..79c2e83 (85 files, +1835 −6102), reviewed phase by phase at each phase acceptance; goal Done-when greps re-run at Gate D
+- Findings: none open; review fixes made during phases are listed in each phase's Evidence
 
 ## Log
-- created ledger with 4 phases; replaces the completed ledger 20261128-optimization-phase1 (kept in Git history)
-- source plan: rusty-conduit-series/docs/OPTIMIZATION.md roadmap Phase 3b for rusty-conduit-gui (M-02: Serialize routing AST, importer, notify watcher; engine pin)
-- user decisions (2026-11-29): keep the engine's 3 s failover cooldown in the GUI (update the one test that expects an immediate return to the Tunnel); add the AirSwitch color to the engine's ImportedProfile first (goal 20261129-engine-import-color) so the importer swap keeps colors; executor claude --model ornith --effort high
-- planner evidence (scratch trial, engine c2f1f8b): pin only → 679 passed, 1 failed (`failover_chain_falls_through_to_direct_while_the_tunnel_is_down`, the cooldown); with the routing type swap, the JSON-shape test, and the cooldown wait → clippy clean, 680 passed; persisted routing fields across GUI history are all engine fields (strict `deny_unknown_fields` loads every saved config); the frontend sends only typed rule fields
-- planner decisions: the GUI keeps its routing type names as aliases of the engine types (`RoutingRule = RuleConfig`, ...) so call sites stay; `Proxy.routing` gets a `serialize_with` that writes default-valued fields (`rules`, `resolve_dns`, `inherit`, `match_all`, `disabled`) so the frontend's TypeScript types and saved files see the same values (key order inside `routing` becomes alphabetical; values unchanged); `RoutingRule::to_target` becomes the free function `rule_to_target`; never run `cargo fmt` in this repo (it is not rustfmt-formatted and CI does not check formatting); the importer adapter and the watcher are planner-owned (design work)
-- user approved and said go (Gates A-C) on 2026-11-29; engine goal 20261129-engine-import-color merged as 71d62a7 and pushed; CLIs re-pinned to it; planner filled the engine commit into phase-0001; Gate B: branch goal/20261129-optimization-phase3b from main at baseline f0e5d01c209de899cac6089b9e249a2b6e1a8d0c
-- delegated phase-0001 to claude ornith via herdr-subagent
-- removed the previous goal's leftover phase-0005 / phase-0006 files (kept in Git history), missed in the approve commit
-- planner answered phase-0001's escalation (README.md line 10 added to sub-task 4; getrandom lock edge accepted) and returned the phase to the executor
-- phase-0001 done by executor: engine pinned by rev with import feature, Cargo.lock updated, failover cooldown test waits out 3 s, all docs/workflows/DOX updated, Verify block all pass (clippy clean, 680 tests passed)
-- planner accepted phase-0001; dry-ran phase-0002's edits on HEAD (all anchors match); delegated phase-0002 to the same claude ornith session
-- phase-0002 done by executor: conduit-core routing types replaced with engine's `Serialize` types under the GUI's names as aliases, field-by-field conversion deleted, `Proxy.routing` gets `serialize_with` writing default-valued fields, `RoutingRule::to_target` → free `rule_to_target`, new JSON test `proxy_routing_serializes_default_fields_in_full`, Verify block all pass (clippy clean, 680 tests passed)
-- planner accepted phase-0002 and closed the claude session; began phase-0003 (planner-owned; adapter pre-built in a scratch worktree)
-- phase-0003 done (planner): engine importer adapter; began phase-0004
-- phase-0004 done (planner): notify watcher; status in-review
-- Gate D passed — awaiting acceptance
-- user accepted 2026-11-29 and asked to push; squash-merged into main (goal branch never pushed)
+- created ledger with 5 phases; roadmap Phase 4 split in two goals: this one (M-03) first, then 20261129-gui-ipc-runtime (P-13, P-14, P-15, M-04), because P-13/P-14 touch the code this goal deletes
+- Gate A approved by the user (2026-11-29) "with the recommendations": migrate leftover schema-2 sessions (phase-0002), port the v1 e2e suites to Tunnels before deleting them (phase-0001), make host upsert/delete rewrite Tunnel hops (phase-0002)
+- Gate B: isolated branch goal/20261129-retire-v1-runtime from main@ab9cb52; replaces the completed 20261129-optimization-phase3b ledger (kept in Git history)
+- Gate C: user said go; status executing
+- phase-0001 begun by planner
+- phase-0001 done: both v1 e2e suites ported one-to-one to Tunnels (18 tests); amended phase-0003 sub-task 5 to drop the old suite names from conduit-runtime DOX.md
+- phase-0002 begun by planner
+- phase-0002 done: src-tauri and conduit-tray off the v1 stack; leftover sessions migrate at any schema version; fixed 4 pre-existing Tunnel MITM-CA/host-import gaps; amended phase-0004 Context with the new IPC contract (keep runtime-lagged)
+- phase-0003 begun by executor
+- phase-0003 done: renamed runner.rs→supervisor.rs and trimmed v1 half (OpenSshLink, RusshLink, ProxyStack, DefaultEngine, run_session, SessionContext, start_proxies, forward_routing, TUNNEL_PROFILE); renamed manager.rs→config.rs (kept ManagerConfig); deleted SessionSnapshot from state.rs; git rm e2e_runtime.rs + openssh_e2e.rs; fixed lib.rs/tunnel_manager.rs/proxy_manager.rs/state.rs/Cargo.toml/DOX references; workspace clippy clean, cargo test --workspace all ok
+- planner rewrote phase-0003 as rename-then-delete (no code copying) with exact item lists before delegating
+- phase-0003 accepted by planner after review (see phase log); executor sub-p4a-0003 closed
+- resumed by planner (Claude Code Opus) from HANDOVER.md: branch/baseline verified, tree clean, 9 Goal-ID commits since ab9cb52, no foreign commits; UI baseline npm check 0 errors / npm test 119 pass
+- user switched executor to opencode neon medium (fallback opencode ornith apex); planner added an exact checklist to phase-0004 Context and moved phase-0004 to the executor (sub-task 4 stays planner-owned)
+- executor opencode neon hit its provider quota (resets in ~98 h) before committing the phase-0004 begin marker; planner reverted its uncommitted marker edits (no code touched) and re-delegated to the fallback opencode remote-lm/ornith-1.5-35b-a3b-apex-mtp, one sub-task per turn
+- planner review of sub-task 1: accepted with two fixes — mock.ts `ApiError("runtime", …)` in set_proxy_override → "proxy" (the executor report missed this mock.ts error), and collapsed leftover blank lines / renamed the "Session-editor helpers" comment in api.ts
+- planner review of sub-task 2 part A (stores): accepted with fixes — deleteMitmCa had dropped Tunnel usage from the forced-delete check (now tunnels+proxies), dropped `?? []` on now-required Usage fields, removed an orphaned promoteHop doc comment, reworded the NEW_SESSION_ID comment
+- planner review of sub-task 2 part B: accepted (check 0/0, stale-grep clean) with fixes — CaVaultSection usageNames now lists Tunnels too and its "affected" notice names Tunnels and Proxies; HostProfilesView empty-state no longer points at the removed Save-as-Profile hop button
+
+- phase-0004 done (executor opencode ornith apex, coached one sub-task per turn) and accepted by planner after review fixes (CA delete check covers Tunnels, mock CA usage lists, stale copy) and a headless-Chrome mock smoke test
+- planner tightened phase-0005: approach changed from a LegacyMitmConfig split to a JSON hoist pass (`hoist_nested_socks_block_web`) plus a top-level v1 field; full patch prototyped and verified in a scratch worktree (clippy, workspace tests, UI check/test/build)
+- phase-0005 done (executor opencode ornith apex applied the planner-verified patch and ran checks, three coached turns) and accepted by planner after ledger fixes and a headless mock check
+- Gate D: planner ran Full verification at 79c2e83 → exit 0; goal Done-when clauses checked; status awaiting-acceptance
+- Accepted by the user (2026-11-29) "i accept, squash main, no release yet"; squash-merged into main as one commit; release (engine v0.7.0 tag, consumer re-pins) deferred

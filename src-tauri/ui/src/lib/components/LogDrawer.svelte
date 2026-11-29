@@ -112,7 +112,6 @@
   const target = $derived.by<LogTarget | null>(() => {
     if (store.view === "proxy" && store.selectedProxy) return { kind: "proxy", id: store.selectedProxy.profile.id };
     if (store.view === "tunnel" && store.selectedTunnel) return { kind: "tunnel", id: store.selectedTunnel.profile.id };
-    if (store.view === "sessions" && store.selected) return { kind: "session", id: store.selected.profile.id };
     return store.logTarget;
   });
   const targetKey = $derived(target ? `${target.kind}:${target.id}` : null);
@@ -121,7 +120,6 @@
     if (!target) return null;
     if (target.kind === "proxy") return store.proxies.find((p) => p.profile.id === target.id)?.profile.name ?? null;
     if (target.kind === "tunnel") return store.tunnels.find((t) => t.profile.id === target.id)?.profile.name ?? null;
-    return store.sessions.find((s) => s.profile.id === target.id)?.profile.name ?? null;
   });
 
   const profiles = $derived([...new Set(records.map((r) => r.profile).filter((p) => p))].sort());
@@ -213,10 +211,8 @@
             api.getProxyLogs(current.id),
             api.getProxyAccessRecords(current.id),
           ]);
-        } else if (current.kind === "tunnel") {
-          nextLines = await api.getTunnelLogs(current.id);
         } else {
-          nextLines = await api.getSessionLogs(current.id);
+          nextLines = await api.getTunnelLogs(current.id);
         }
         if (cancelled || startedAt !== generation) return;
         lines = nextLines;
@@ -257,8 +253,7 @@
     if (current === null) return;
     try {
       if (current.kind === "proxy") await api.clearProxyLogs(current.id);
-      else if (current.kind === "tunnel") await api.clearTunnelLogs(current.id);
-      else await api.clearSessionLogs(current.id);
+      else await api.clearTunnelLogs(current.id);
       generation += 1;
       lines = [];
       records = [];

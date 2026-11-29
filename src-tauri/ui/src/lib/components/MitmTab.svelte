@@ -1,7 +1,7 @@
 <script lang="ts">
   import { caExpiry } from "../format";
   import { store } from "../stores.svelte";
-  import type { MitmConfig, MitmUpstreamTlsMode, SessionProfile, VaultCaMeta } from "../types";
+  import type { MitmConfig, MitmUpstreamTlsMode, VaultCaMeta } from "../types";
   import { MIN_CERT_TTL_SECS, type FieldErrors } from "../validate";
   import AddCaModal from "./AddCaModal.svelte";
   import NumberField from "./NumberField.svelte";
@@ -15,38 +15,27 @@
     { value: "insecure_all", label: "Blind trust (ignore all upstream cert errors — unsafe)" },
   ];
 
-  /** What a Proxy editor hands in. Without it, the selected session's MITM is edited. */
+  /** What a Proxy editor hands in. */
   interface MitmTarget {
     mitm: MitmConfig | null;
-    socksBlockWeb?: boolean;
     errors: FieldErrors;
     set: (mitm: MitmConfig | null) => void;
-    setSocksBlockWeb?: (enabled: boolean) => void;
   }
 
   interface Props {
-    target?: MitmTarget;
+    target: MitmTarget;
   }
 
   let { target }: Props = $props();
 
   const uid = $props.id();
-  const mitm = $derived(target ? target.mitm : (store.draft as SessionProfile).mitm);
-  const errors = $derived(target ? target.errors : store.draftErrors);
-  const socksBlockWeb = $derived(target?.socksBlockWeb ?? mitm?.socks_block_web ?? false);
+  const mitm = $derived(target.mitm);
+  const errors = $derived(target.errors);
 
   function update(edit: (mitm: MitmConfig | null) => MitmConfig | null) {
-    if (target) target.set(edit(target.mitm));
-    else store.updateDraft((p) => ({ ...p, mitm: edit(p.mitm) }));
+    target.set(edit(target.mitm));
   }
 
-  function updateSocksBlockWeb(enabled: boolean) {
-    if (target?.setSocksBlockWeb) {
-      target.setSocksBlockWeb(enabled);
-    } else if (mitm) {
-      setMitm({ socks_block_web: enabled });
-    }
-  }
   const selected = $derived(mitm?.ca ? (store.cas.find((ca) => ca.id === mitm.ca) ?? null) : null);
   const expiry = $derived(selected ? caExpiry(selected.not_after) : null);
   const vaultReady = $derived(store.vault.initialized && store.vault.unlocked);
@@ -72,7 +61,6 @@
       ca: store.cas.length === 1 ? (store.cas[0]?.id ?? null) : null,
       cert_ttl: lastSettings?.cert_ttl ?? DEFAULT_CERT_TTL_SECS,
       cert_cache_max_entries: lastSettings?.cert_cache_max_entries ?? DEFAULT_CACHE_ENTRIES,
-      socks_block_web: lastSettings?.socks_block_web ?? false,
       upstream_tls_mode: lastSettings?.upstream_tls_mode ?? "strict",
       insecure_hosts: lastSettings?.insecure_hosts ?? [],
       bypass_hosts: lastSettings?.bypass_hosts ?? [],
@@ -254,21 +242,6 @@
         <p class="muted">Every upstream server certificate is verified against the OS trust store.</p>
       {/if}
     {/if}
-  </section>
-{/if}
-
-{#if target?.setSocksBlockWeb || mitm}
-  <section class="card" aria-labelledby={`${uid}-socks-web`}>
-    <h2 id={`${uid}-socks-web`}>SOCKS web blocking</h2>
-    <label class="check">
-      <input
-        type="checkbox"
-        checked={socksBlockWeb}
-        onchange={(e) => updateSocksBlockWeb(e.currentTarget.checked)}
-      />
-      Block HTTP/HTTPS traffic over SOCKS
-      <small class="muted">rejects plaintext HTTP and HTTPS over SOCKS4/5, with or without MITM enabled</small>
-    </label>
   </section>
 {/if}
 

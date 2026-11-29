@@ -1,7 +1,7 @@
 //! Best-effort OS wake listener.
 //!
 //! [`spawn_wake_listener`] calls a callback each time the machine resumes from sleep, so the
-//! caller can forward it to [`crate::SessionManager::notify_system_wake`]:
+//! caller can forward it to [`crate::TunnelManager::on_system_wake`]:
 //!
 //! - Linux: logind `PrepareForSleep(false)` on the system D-Bus.
 //! - Windows: `WM_POWERBROADCAST` with `PBT_APMRESUMEAUTOMATIC` on a message-only window.

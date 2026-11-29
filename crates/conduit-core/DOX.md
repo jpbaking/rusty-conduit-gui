@@ -3,10 +3,10 @@
 Sub-root: Cargo workspace member crate `conduit-core`.
 
 ## Purpose
-UI-agnostic data model for Proxies, Tunnels, and legacy v1 sessions: validation, mapping into `rusty-conduit-engine` option types, import/export of external formats, and atomic JSON persistence.
+UI-agnostic data model for Proxies and Tunnels (plus the legacy v1 session model, kept only as migration input): validation, mapping into `rusty-conduit-engine` option types, import/export of external formats, and atomic JSON persistence.
 
 ## Ownership
-Owns everything under `crates/conduit-core/`. Inherits all root DOX rules and adds the local rules below. Secrets storage is owned by `../conduit-vault`; running sessions is owned by `../conduit-runtime`.
+Owns everything under `crates/conduit-core/`. Inherits all root DOX rules and adds the local rules below. Secrets storage is owned by `../conduit-vault`; running Tunnels and Proxies is owned by `../conduit-runtime`.
 
 ## Local Contracts
 - Pure data and logic: no network, no process spawning, no UI code. Other crates and `src-tauri` depend on this one, so it must not depend on them.
@@ -23,9 +23,9 @@ Owns everything under `crates/conduit-core/`. Inherits all root DOX rules and ad
 - `cargo clippy -p conduit-core --all-targets -- -D warnings`
 
 ## Feature Map
-- **v1 session model** — legacy `SessionProfile`, host, filter, and log models; validation; mapping into `EngineConfig`. Start: `src/model.rs`. Files: `src/validate.rs`, `src/mapping.rs`, `src/lib.rs`.
+- **v1 session model** — legacy `SessionProfile` (migration input only; `AppConfig.sessions` is read, never written), host, filter, and log models; validation; mapping into `EngineConfig` (Tunnels reuse it). Start: `src/model.rs`. Files: `src/validate.rs`, `src/mapping.rs`, `src/lib.rs`.
 - **v2 Tunnel / Proxy model** — `Tunnel` (with optional forward proxy, filters, MITM, and `-L` proxy-tagged forwards), `Proxy`, `UpstreamProfile` (including `tunnel-forward` targets), and routing (the engine's routing config types under the GUI's names, written in full by `serialize_routing_full`); validation; mapping into engine `RoutingInput` / `EngineConfig`. Start: `src/v2_model.rs`. Files: `src/v2_validate.rs`, `src/v2_mapping.rs`, `src/model.rs`.
-- **v1 → v2 data migration** — one-way split of each v0.1.0 session into a Tunnel and a Proxy. Start: `src/migrate_v2.rs`.
+- **v1 → v2 data migration** — one-way split of each v1 session into a Tunnel and a Proxy, at any schema version (v0.1.0 files and sessions a v0.2 beta saved into schema-2 files), on load and on backup import. Start: `src/migrate_v2.rs`.
 - **Atomic persistence** — `config.json` and app-owned `known_hosts.json`. Start: `src/storage.rs`.
 - **CLI `config.toml` import/export** — for `rusty-conduit`, `rusty-conduit-ssh`, and `rusty-conduit-switch`. Start: `src/toml_io.rs`.
 - **AirSwitch / ZeroOmega / SwitchyOmega `.bak` import** — browser-extension backups into a v2 Proxy through the engine's importer (`rusty_conduit_engine::import`: nested SwitchProfile / VirtualProfile / rule-list flattening), keeping AirSwitch colors, extracting inline passwords for the Vault, and warning about every profile it does not import on its own. Start: `src/airswitch_import.rs`.

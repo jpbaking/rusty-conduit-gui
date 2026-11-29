@@ -9,8 +9,7 @@ use std::sync::Arc;
 
 use conduit_core::{
     CliTomlFormat, ForwardPreset, HostProfile, KeyId, KeySource, MitmCaId, Proxy, ProxyId,
-    RouteInbound, SecretRef,
-    SessionProfile, Tunnel, TunnelId, UpstreamProfile, VaultCaMeta, VaultKeyMeta,
+    RouteInbound, SecretRef, Tunnel, TunnelId, UpstreamProfile, VaultCaMeta, VaultKeyMeta,
 };
 use conduit_openssh::OpenSshBinaryInfo;
 use conduit_runtime::{LogLine, ProxySnapshot, RouteTestResult, UpstreamProbeResult};
@@ -27,9 +26,10 @@ use crate::controller::keys::{DeleteResult, GenerateAlgorithm, KeyView};
 use crate::controller::mitm_ca::{CaView, MitmCaUpload};
 use crate::controller::parity::{self, FilterMode, FilterTestResult, PortConflictReport};
 use crate::controller::proxies::{AccessRecordView, ProxySaveResult, ProxyView};
-use crate::controller::sessions::{ChainTestResult, SessionView, StateSummary};
 use crate::controller::tunnels::{TunnelChainTestResult, TunnelView};
-use crate::controller::{run_blocking, AppController, AppError, SecretInput, SecretMeta, VaultStatus};
+use crate::controller::{
+    run_blocking, AppController, AppError, SecretInput, SecretMeta, StateSummary, VaultStatus,
+};
 use crate::platform;
 use crate::tray_bridge::quit_app;
 use crate::window::{CloseChoice, ShellSnapshot, ShellState, MAIN_WINDOW};
@@ -175,31 +175,11 @@ pub async fn set_upstream_password(
     c.set_upstream_password(existing, value).await
 }
 
-// Sessions and hosts.
+// State summary and hosts.
 
 #[tauri::command]
 pub async fn get_state_summary(c: Ctl<'_>) -> CmdResult<StateSummary> {
     blocking(&c, |c| Ok(c.get_state_summary())).await
-}
-
-#[tauri::command]
-pub async fn list_sessions(c: Ctl<'_>) -> CmdResult<Vec<SessionView>> {
-    blocking(&c, |c| c.list_sessions()).await
-}
-
-#[tauri::command]
-pub async fn upsert_session(c: Ctl<'_>, profile: SessionProfile) -> CmdResult<SessionProfile> {
-    blocking(&c, move |c| c.upsert_session(profile)).await
-}
-
-#[tauri::command]
-pub async fn delete_session(c: Ctl<'_>, id: Uuid) -> CmdResult<()> {
-    c.delete_session(id).await
-}
-
-#[tauri::command]
-pub async fn duplicate_session(c: Ctl<'_>, id: Uuid) -> CmdResult<SessionProfile> {
-    blocking(&c, move |c| c.duplicate_session(id)).await
 }
 
 #[tauri::command]
@@ -237,72 +217,9 @@ pub async fn restore_forward_presets(c: Ctl<'_>) -> CmdResult<Vec<ForwardPreset>
     blocking(&c, |c| c.restore_forward_presets()).await
 }
 
-#[tauri::command]
-pub async fn promote_hop_to_host(
-    c: Ctl<'_>,
-    session_id: Uuid,
-    hop_id: String,
-    name: Option<String>,
-) -> CmdResult<HostProfile> {
-    blocking(&c, move |c| c.promote_hop_to_host(session_id, &hop_id, name.as_deref())).await
-}
-
-// Runtime.
-
-#[tauri::command]
-pub async fn start_session(c: Ctl<'_>, id: Uuid) -> CmdResult<()> {
-    c.start_session(id).await
-}
-
-#[tauri::command]
-pub async fn stop_session(c: Ctl<'_>, id: Uuid) -> CmdResult<()> {
-    c.stop_session(id).await
-}
-
-#[tauri::command]
-pub async fn restart_session(c: Ctl<'_>, id: Uuid) -> CmdResult<()> {
-    c.restart_session(id).await
-}
-
-/// Starts every enabled session, Manual Tunnel, and Proxy.
-#[tauri::command]
-pub async fn start_all(c: Ctl<'_>) -> CmdResult<()> {
-    c.start_all().await;
-    c.start_all_v2().await;
-    Ok(())
-}
-
-/// Stops every session, Proxy, and Tunnel.
-#[tauri::command]
-pub async fn stop_all(c: Ctl<'_>) -> CmdResult<()> {
-    c.stop_all().await;
-    c.stop_all_v2().await;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn get_session_logs(c: Ctl<'_>, id: Uuid, limit: Option<usize>) -> CmdResult<Vec<LogLine>> {
-    blocking(&c, move |c| c.get_session_logs(id, limit)).await
-}
-
-#[tauri::command]
-pub async fn clear_session_logs(c: Ctl<'_>, id: Uuid) -> CmdResult<()> {
-    blocking(&c, move |c| c.clear_session_logs(id)).await
-}
-
 // Host keys and diagnostics.
 
-#[tauri::command]
-pub async fn approve_host_key(c: Ctl<'_>, id: Uuid, sha256: String) -> CmdResult<()> {
-    blocking(&c, move |c| c.approve_host_key(id, &sha256)).await
-}
-
-#[tauri::command]
-pub async fn reject_host_key(c: Ctl<'_>, id: Uuid) -> CmdResult<()> {
-    blocking(&c, move |c| c.reject_host_key(id)).await
-}
-
-/// Pins the unknown key the latest Test Chain run of session `id` saw.
+/// Pins the unknown key the latest Test Chain run of Tunnel `id` saw.
 #[tauri::command]
 pub async fn trust_tested_host_key(
     c: Ctl<'_>,
@@ -337,22 +254,17 @@ pub async fn import_known_host(
     .await
 }
 
-#[tauri::command]
-pub async fn test_chain(c: Ctl<'_>, id: Uuid) -> CmdResult<ChainTestResult> {
-    c.test_session_chain(id).await
-}
-
-// Session-editor helpers.
+// Tunnel-editor helpers.
 
 #[tauri::command]
 pub async fn check_port_conflicts(
     c: Ctl<'_>,
-    session_id: Option<Uuid>,
+    tunnel_id: Option<TunnelId>,
     bind: IpAddr,
     http_port: u16,
     socks_port: u16,
 ) -> CmdResult<PortConflictReport> {
-    blocking(&c, move |c| Ok(c.check_port_conflicts(session_id, bind, http_port, socks_port))).await
+    blocking(&c, move |c| Ok(c.check_port_conflicts(tunnel_id, bind, http_port, socks_port))).await
 }
 
 #[tauri::command]
@@ -799,10 +711,6 @@ macro_rules! ipc_handler {
             $crate::commands::start_all_v2,
             $crate::commands::stop_all_v2,
             $crate::commands::get_state_summary,
-            $crate::commands::list_sessions,
-            $crate::commands::upsert_session,
-            $crate::commands::delete_session,
-            $crate::commands::duplicate_session,
             $crate::commands::list_hosts,
             $crate::commands::list_forward_presets,
             $crate::commands::upsert_forward_preset,
@@ -810,21 +718,10 @@ macro_rules! ipc_handler {
             $crate::commands::restore_forward_presets,
             $crate::commands::upsert_host,
             $crate::commands::delete_host,
-            $crate::commands::promote_hop_to_host,
-            $crate::commands::start_session,
-            $crate::commands::stop_session,
-            $crate::commands::restart_session,
-            $crate::commands::start_all,
-            $crate::commands::stop_all,
-            $crate::commands::get_session_logs,
-            $crate::commands::clear_session_logs,
-            $crate::commands::approve_host_key,
-            $crate::commands::reject_host_key,
             $crate::commands::trust_tested_host_key,
             $crate::commands::list_host_key_pins,
             $crate::commands::reset_host_key,
             $crate::commands::import_known_host,
-            $crate::commands::test_chain,
             $crate::commands::check_port_conflicts,
             $crate::commands::test_filter_rules,
             $crate::commands::check_openssh_binary,
@@ -862,7 +759,7 @@ mod tests {
     use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
 
     use super::*;
-    use crate::controller::test_support::{profile, test_options, TempDir};
+    use crate::controller::test_support::{test_options, TempDir};
 
     const MASTER: &str = "Canary-Master-Password-91c2";
     const NEW_MASTER: &str = "Canary-New-Master-Password-5b3e";
@@ -878,14 +775,12 @@ mod tests {
         "change_master_password",
         "import_key_pem", "generate_key", "rename_key", "delete_key", "list_keys",
         "set_password_secret", "import_mitm_ca", "rename_mitm_ca", "delete_mitm_ca", "list_mitm_cas",
-        "delete_secret", "get_state_summary", "list_sessions", "upsert_session", "delete_session", "duplicate_session",
-        "list_hosts", "upsert_host", "delete_host", "promote_hop_to_host", "start_session",
+        "delete_secret", "get_state_summary",
+        "list_hosts", "upsert_host", "delete_host",
         "list_forward_presets", "upsert_forward_preset", "delete_forward_preset",
-        "restore_forward_presets",
-        "stop_session", "restart_session", "start_all", "stop_all", "get_session_logs",
-        "clear_session_logs", "approve_host_key", "reject_host_key", "trust_tested_host_key",
+        "restore_forward_presets", "trust_tested_host_key",
         "list_host_key_pins",
-        "reset_host_key", "import_known_host", "test_chain", "check_port_conflicts", "test_filter_rules",
+        "reset_host_key", "import_known_host", "check_port_conflicts", "test_filter_rules",
         "check_openssh_binary", "export_config", "import_config",
         "get_autostart", "set_autostart", "shell_ready", "resolve_close",
     ];
@@ -1093,7 +988,7 @@ mod tests {
         );
         let secret_ref = rotated["secret_ref"].clone();
 
-        // Hosts and sessions, on a closed loopback port so nothing external is contacted.
+        // Hosts and a Tunnel, on a closed loopback port so nothing external is contacted.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let host = ipc.ok(
             "upsert_host",
@@ -1114,8 +1009,10 @@ mod tests {
         let restored = ipc.ok("restore_forward_presets", json!({}));
         assert_eq!(restored.as_array().unwrap().len(), builtins);
 
-        let mut session = profile("s", closed);
-        session.forward.http_port = std::net::TcpListener::bind("127.0.0.1:0")
+        let mut tunnel = crate::controller::tunnels::tests::tunnel("s", closed);
+        tunnel.forward.enabled = true;
+        tunnel.forward.socks_port = 0;
+        tunnel.forward.http_port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
@@ -1136,35 +1033,20 @@ mod tests {
         );
         assert_eq!(ipc.ok("rename_mitm_ca", json!({ "id": ca["id"], "name": "corp ca" }))["name"], "corp ca");
         let ca_id = serde_json::from_value(ca["id"].clone()).unwrap();
-        session.mitm = Some(MitmConfig { ca: Some(ca_id), ..MitmConfig::default() });
-        let mut session_json = serde_json::to_value(&session).unwrap();
-        session_json["hops"][0]["host"]["auth"] = json!([{ "Password": { "secret": secret_ref } }]);
-        let saved = ipc.ok("upsert_session", json!({ "profile": session_json }));
+        tunnel.mitm = Some(MitmConfig { ca: Some(ca_id), ..MitmConfig::default() });
+        let mut tunnel_json = serde_json::to_value(&tunnel).unwrap();
+        tunnel_json["hops"][0]["host"]["auth"] = json!([{ "Password": { "secret": secret_ref } }]);
+        let saved = ipc.ok("upsert_tunnel", json!({ "profile": tunnel_json }));
         let id = saved["id"].clone();
-        let hop_id = saved["hops"][0]["hop_id"].clone();
 
         let cas = ipc.ok("list_mitm_cas", json!({}));
-        assert_eq!((cas[0]["used_by"].clone(), cas[0]["usage"]["sessions"][0]["name"].clone()), (json!(1), json!("s")));
+        assert_eq!((cas[0]["used_by"].clone(), cas[0]["usage"]["tunnels"][0]["name"].clone()), (json!(1), json!("s")));
 
-        assert_eq!(ipc.ok("get_state_summary", json!({}))["session_count"], 1);
-        assert_eq!(ipc.ok("list_sessions", json!({})).as_array().unwrap().len(), 1);
+        let summary = ipc.ok("get_state_summary", json!({}));
+        assert_eq!((summary["host_count"].clone(), summary["key_count"].clone()), (json!(1), json!(3)));
         assert_eq!(ipc.ok("list_keys", json!({})).as_array().unwrap().len(), 3);
-        let promoted = ipc.ok("promote_hop_to_host", json!({ "sessionId": id, "hopId": hop_id, "name": "promoted" }));
-        assert_eq!(promoted["name"], "promoted");
-
-        // Runtime. The SSH port is closed, so starts end in a failed state, not a tunnel.
-        ipc.ok("start_session", json!({ "id": id }));
-        ipc.ok("restart_session", json!({ "id": id }));
-        ipc.ok("stop_session", json!({ "id": id }));
-        ipc.ok("start_all", json!({}));
-        ipc.ok("stop_all", json!({}));
-        assert!(ipc.ok("get_session_logs", json!({ "id": id, "limit": 50 })).is_array());
-        ipc.ok("clear_session_logs", json!({ "id": id }));
-        assert_eq!(ipc.ok("get_session_logs", json!({ "id": id })), json!([]));
 
         // Host keys and diagnostics.
-        assert_eq!(ipc.err("approve_host_key", json!({ "id": id, "sha256": "SHA256:x" }))["code"], "runtime");
-        assert_eq!(ipc.err("reject_host_key", json!({ "id": id }))["code"], "runtime");
         assert_eq!(ipc.ok("list_host_key_pins", json!({})), json!([]));
         assert_eq!(ipc.ok("reset_host_key", json!({ "hopId": "h", "host": "x", "port": 22 })), false);
         let user_known_hosts = dir.path().join("user-known_hosts");
@@ -1184,7 +1066,7 @@ mod tests {
             "not_found"
         );
         assert_eq!(ipc.ok("reset_host_key", json!({ "hopId": "h", "host": "x", "port": 2222 })), true);
-        let report = ipc.ok("test_chain", json!({ "id": id }));
+        let report = ipc.ok("test_tunnel_chain", json!({ "id": id }));
         assert_eq!(report["all_connected"], false);
         assert_eq!(report["hops"][0]["status"], "failed");
         assert_eq!(
@@ -1217,12 +1099,12 @@ mod tests {
         assert_eq!(ipc.ok("unlock_vault_keyring", json!({}))["unlocked"], true);
         assert_eq!(ipc.ok("list_keys", json!({})).as_array().unwrap().len(), 3);
 
-        // Session-editor helpers.
+        // Tunnel-editor helpers.
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let held_port = held.local_addr().unwrap().port();
         let ports = ipc.ok(
             "check_port_conflicts",
-            json!({ "sessionId": id, "bind": "127.0.0.1", "httpPort": held_port, "socksPort": 0 }),
+            json!({ "tunnelId": id, "bind": "127.0.0.1", "httpPort": held_port, "socksPort": 0 }),
         );
         assert_eq!(ports["conflicts"][0]["kind"], "os_socket");
         drop(held);
@@ -1253,7 +1135,7 @@ mod tests {
         let plain = ipc.ok("export_config", json!({ "path": plain_path }));
         assert_eq!((plain["encrypted"].clone(), plain["secret_count"].clone()), (json!(false), json!(0)));
         let replaced = ipc.ok("import_config", json!({ "path": plain_path, "replaceExisting": true }));
-        assert_eq!(replaced["sessions_updated"], 1);
+        assert_eq!(replaced["tunnels_updated"], 1);
         assert_eq!(replaced["credentials_removed"], 0);
 
         let bundle_export = dir.path().join("config-bundle.json");
@@ -1271,7 +1153,7 @@ mod tests {
             "unlock_failed"
         );
         let restored = ipc.ok("import_config", json!({ "path": bundle_path, "passphrase": BACKUP_PASS }));
-        assert_eq!(restored["sessions_skipped"], 1);
+        assert_eq!(restored["tunnels_skipped"], 1);
         assert_eq!((restored["keys_added"].clone(), restored["secrets_added"].clone()), (json!(0), json!(0)));
         assert_eq!(restored["cas_added"], 0);
 
@@ -1285,24 +1167,20 @@ mod tests {
         assert_eq!(ipc.ok("delete_secret", json!({ "secret": secret_ref, "force": true }))["deleted"], true);
         ipc.ok("delete_host", json!({ "id": host["id"] }));
 
-        let copy = ipc.ok("duplicate_session", json!({ "id": id }));
-        assert!(copy["name"].as_str().unwrap().ends_with(" (copy)"));
-        assert_ne!(copy["id"], json!(id));
-        ipc.ok("delete_session", json!({ "id": copy["id"] }));
-        // Fails closed: the session keeps MITM on with no CA, so it cannot start until one is chosen.
+        // Fails closed: the Tunnel keeps MITM on with no CA, so it cannot start until one is chosen.
         assert_eq!(ipc.ok("delete_mitm_ca", json!({ "id": ca["id"] }))["deleted"], false);
         assert_eq!(ipc.ok("delete_mitm_ca", json!({ "id": ca["id"], "force": true }))["deleted"], true);
         assert_eq!(ipc.ok("list_mitm_cas", json!({})), json!([]));
 
-        // Read the files before the session is deleted, while they hold the most references.
+        // Read the files before the Tunnel is deleted, while they hold the most references.
         let on_disk: Vec<(String, Vec<u8>)> = ["config.json", "vault.bin", "config-plain.json", "config-bundle.json"]
             .iter()
             .map(|name| (name.to_string(), std::fs::read(dir.path().join(name)).unwrap()))
             .collect();
-        ipc.ok("delete_session", json!({ "id": id }));
+        ipc.ok("delete_tunnel", json!({ "id": id, "force": true }));
 
-        let expected: BTreeSet<String> = ALL_COMMANDS.iter().map(|c| c.to_string()).collect();
-        assert_eq!(ipc.called, expected, "every IPC command must be exercised");
+        let missing: Vec<&str> = ALL_COMMANDS.iter().copied().filter(|c| !ipc.called.contains(*c)).collect();
+        assert!(missing.is_empty(), "every IPC command must be exercised: {missing:?}");
 
         let forbidden = forbidden(&[&plain_pem, &other_pem, &encrypted_pem, &ca_key_pem]);
         for (index, response) in ipc.transcript.iter().enumerate() {

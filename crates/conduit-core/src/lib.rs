@@ -26,7 +26,8 @@ pub use migrate_v2::{
 };
 pub use model::*;
 pub use storage::{
-    load_app_config, load_known_hosts, save_app_config, save_known_hosts, StorageError,
+    hoist_nested_socks_block_web, load_app_config, load_known_hosts, save_app_config,
+    save_known_hosts, StorageError,
 };
 pub use toml_io::{
     detect_cli_toml_format, export_cli_toml, export_rusty_conduit_ssh_toml,

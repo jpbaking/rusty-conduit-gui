@@ -1,13 +1,11 @@
 <script lang="ts" module>
   import { getContext, setContext } from "svelte";
-  import { store } from "../stores.svelte";
-  import type { HopEntry, HopTestResult, SessionProfile, SessionView, TunnelStartMode } from "../types";
+  import type { HopEntry, HopTestResult, SessionProfile, ChainEditorView, TunnelStartMode } from "../types";
   import type { FieldErrors } from "../validate";
 
   /**
    * What the shared SSH tabs (route, reverse proxy, port forwards, keepalive, logging) edit.
-   * The store itself is one, for the v1 session editor. The Tunnel editor provides another that
-   * shows a Tunnel in the same shape, so the tabs work unchanged for both.
+   * The Tunnel editor provides one that shows a Tunnel, so the tabs work unchanged for it.
    */
   export interface ChainEditor {
     readonly draft: SessionProfile | null;
@@ -18,8 +16,8 @@
     readonly chainResult: { all_connected: boolean; hops: HopTestResult[] } | null;
     testSelected(): Promise<void>;
     /** The saved item with its runtime, or `null` while unsaved. */
-    readonly selected: SessionView | null;
-    /** Set for a Tunnel: how it starts, in place of the session's autostart. */
+    readonly selected: ChainEditorView | null;
+    /** Set for a Tunnel: how it starts, in place of the profile's autostart. */
     readonly startMode?: TunnelStartMode;
     setStartMode?(mode: TunnelStartMode): void;
     /** Set for a Tunnel: there is no forward proxy to fall back to. */
@@ -28,14 +26,16 @@
 
   const CHAIN_EDITOR = Symbol("chain-editor");
 
-  /** Makes the SSH tabs below the calling component edit `editor` instead of the session. */
+  /** Makes the SSH tabs below the calling component edit `editor` instead of the profile. */
   export function provideChainEditor(editor: ChainEditor): void {
     setContext(CHAIN_EDITOR, editor);
   }
 
-  /** The editor the SSH tabs work on: the Tunnel editor's if there is one, else the session's. */
+  /** The editor the SSH tabs work on. */
   export function chainEditor(): ChainEditor {
-    return getContext<ChainEditor | undefined>(CHAIN_EDITOR) ?? store;
+    const editor = getContext<ChainEditor>(CHAIN_EDITOR);
+    if (!editor) throw new Error("chainEditor() needs provideChainEditor() above it");
+    return editor;
   }
 </script>
 

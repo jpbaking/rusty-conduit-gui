@@ -15,12 +15,6 @@
   - **Test route** — jump to the Route Tester prefilled with the row's target and inbound
     protocol.
   - **Create rule for this host…** — create a routing rule prefilled with the row's host.
-- **Unify `MitmConfig.socks_block_web` with top-level `socks_block_web`.** TOML import/export
-  already uses top-level `socks_block_web` only, and the editors keep both fields in sync,
-  but `MitmConfig.socks_block_web` still exists in `v2_model.rs` alongside `Proxy.socks_block_web`
-  and `Tunnel.socks_block_web`. Migrate saved vault data to the top-level field, remove the
-  nested field from `MitmConfig` / runtime / mapping, and move the toggle out of `MitmTab`
-  before `v0.2.0` stable.
 - **Docker Compose project exporter.** Export a Proxy with the Tunnels it routes through as a
   zip holding a runnable Compose project (`rusty-conduit-switch` plus one `rusty-conduit-ssh`
   service per Tunnel) and a generated `README.md`, with secrets as placeholders by default.

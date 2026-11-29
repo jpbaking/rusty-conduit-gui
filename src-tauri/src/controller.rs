@@ -1,10 +1,11 @@
 //! [`AppController`]: every IPC operation as a plain Rust method, testable without a window.
 //!
-//! The controller owns `config.json`, `known_hosts.json`, `vault.bin`, and the
-//! [`SessionManager`]. Secrets only ever flow inward: methods accept [`SecretInput`], which
+//! The controller owns `config.json`, `known_hosts.json`, `vault.bin`, and the Tunnel and Proxy
+//! managers. Secrets only ever flow inward: methods accept [`SecretInput`], which
 //! cannot be serialized, and return opaque metadata.
 
 pub mod export;
+pub mod hosts;
 pub mod import_export;
 pub mod keys;
 pub mod mitm_ca;
@@ -12,7 +13,6 @@ pub mod parity;
 pub mod password;
 pub mod presets;
 pub mod proxies;
-pub mod sessions;
 pub mod tunnels;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -27,11 +27,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, Rw
 use conduit_core::{
     load_known_hosts, load_or_migrate_app_config, migrate_tunnel_profiles, save_app_config,
     save_known_hosts, AppConfig, KeyId, KnownHostsStore, Proxy, ProxyValidateError, SecretRef,
-    SessionProfile, StorageError, Tunnel, ValidateError,
+    StorageError, Tunnel, ValidateError,
 };
 use conduit_runtime::{
-    HostKeyPrompt, ManagerConfig, ProxyError, ProxyEvent, ProxyManager, RuntimeError, RuntimeEvent,
-    SessionManager, TunnelError, TunnelEvent, TunnelEventReceiver, TunnelManager,
+    HostKeyPrompt, ManagerConfig, ProxyError, ProxyEvent, ProxyManager, TunnelError, TunnelEvent,
+    TunnelEventReceiver, TunnelManager,
 };
 use conduit_vault::{
     generate_dek, Argon2Params, KeyringBackend, OsKeyringBackend, Vault, VaultError, VaultHeader,
@@ -105,8 +105,6 @@ pub enum AppError {
     #[error(transparent)]
     Validate(#[from] ValidateError),
     #[error(transparent)]
-    Runtime(#[from] RuntimeError),
-    #[error(transparent)]
     ProxyValidate(#[from] ProxyValidateError),
     #[error(transparent)]
     Proxy(#[from] ProxyError),
@@ -138,7 +136,6 @@ impl AppError {
             Self::Vault(_) => "vault",
             Self::Storage(_) => "storage",
             Self::Validate(_) => "validation",
-            Self::Runtime(_) => "runtime",
             Self::ProxyValidate(_) => "validation",
             Self::Proxy(ProxyError::VaultLocked) => "vault_locked",
             Self::Proxy(_) => "proxy",
@@ -172,6 +169,14 @@ pub struct VaultStatus {
     pub unlocked: bool,
     /// The vault's key is also in the OS keyring, so it can be unlocked without the password.
     pub keyring: bool,
+}
+
+/// Everything the shell needs for its first paint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StateSummary {
+    pub vault: VaultStatus,
+    pub host_count: usize,
+    pub key_count: usize,
 }
 
 /// Opaque result of storing a secret. Never carries the secret itself.
@@ -214,7 +219,6 @@ struct Inner {
     config: Mutex<AppConfig>,
     known_hosts: Arc<RwLock<KnownHostsStore>>,
     vault: Arc<RwLock<Vault>>,
-    manager: SessionManager,
     manager_config: ManagerConfig,
     tunnels: Arc<TunnelManager>,
     proxies: Arc<ProxyManager>,
@@ -222,8 +226,8 @@ struct Inner {
     known_hosts_save: Mutex<()>,
     /// Serializes vault creation and unlocking.
     vault_lifecycle: Mutex<()>,
-    /// The unknown key each session's or Tunnel's latest chain test saw, so the user can trust
-    /// exactly it. Keyed by the session or Tunnel UUID.
+    /// The unknown key each Tunnel's latest chain test saw, so the user can trust exactly it.
+    /// Keyed by the Tunnel UUID.
     tested_host_keys: Mutex<HashMap<Uuid, HostKeyPrompt>>,
 }
 
@@ -238,8 +242,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Stands in until the user creates a vault, because [`SessionManager`] needs one from the
-/// start. It stays locked, has no file on disk, and is replaced by [`AppController::create_vault`].
+/// Stands in until the user creates a vault, because the Tunnel and Proxy managers need one
+/// from the start. It stays locked, has no file on disk, and is replaced by [`AppController::create_vault`].
 fn placeholder_vault(dir: &Path) -> Result<Vault, AppError> {
     let path = dir.join(format!(".vault-placeholder-{}.bin", Uuid::new_v4()));
     let password = Zeroizing::new(Uuid::new_v4().to_string());
@@ -321,11 +325,7 @@ impl AppController {
 
         let vault = Arc::new(RwLock::new(vault));
         let known_hosts = Arc::new(RwLock::new(known_hosts));
-        let manager_config = options.manager.clone();
-        let manager = SessionManager::new(Arc::clone(&vault), Arc::clone(&known_hosts), options.manager);
-        for profile in &config.sessions {
-            manager.upsert_profile(profile.clone());
-        }
+        let manager_config = options.manager;
         let tunnels = Arc::new(TunnelManager::new(
             Arc::clone(&vault),
             Arc::clone(&known_hosts),
@@ -351,7 +351,6 @@ impl AppController {
                 config: Mutex::new(config),
                 known_hosts,
                 vault,
-                manager,
                 manager_config,
                 tunnels,
                 proxies,
@@ -362,13 +361,9 @@ impl AppController {
         })
     }
 
-    /// Unknown host keys seen by the latest chain test of each session.
+    /// Unknown host keys seen by the latest chain test of each Tunnel.
     pub(crate) fn tested_host_keys(&self) -> MutexGuard<'_, HashMap<Uuid, HostKeyPrompt>> {
         lock(&self.inner.tested_host_keys)
-    }
-
-    pub(crate) fn manager(&self) -> &SessionManager {
-        &self.inner.manager
     }
 
     pub(crate) fn tunnels(&self) -> &TunnelManager {
@@ -383,10 +378,9 @@ impl AppController {
         &self.inner.manager_config
     }
 
-    /// Reports an OS wake so live sessions and Tunnels are recycled once the burst settles.
+    /// Reports an OS wake so live Tunnels are recycled once the burst settles.
     /// Must be called inside a Tokio runtime.
     pub fn notify_system_wake(&self) {
-        self.inner.manager.notify_system_wake();
         self.inner.tunnels.on_system_wake();
     }
 
@@ -398,11 +392,6 @@ impl AppController {
     /// A new stream of Tunnel events.
     pub fn subscribe_tunnel_events(&self) -> TunnelEventReceiver {
         self.inner.tunnels.subscribe_events()
-    }
-
-    /// A new stream of runtime events.
-    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<RuntimeEvent> {
-        self.inner.manager.subscribe_events()
     }
 
     pub(crate) fn argon(&self) -> Argon2Params {
@@ -440,13 +429,6 @@ impl AppController {
         Ok(output)
     }
 
-    /// Hands updated profiles to the session manager. Running sessions use them on next start.
-    pub(crate) fn sync_profiles(&self, profiles: impl IntoIterator<Item = SessionProfile>) {
-        for profile in profiles {
-            self.inner.manager.upsert_profile(profile);
-        }
-    }
-
     /// Hands updated Tunnels to the Tunnel manager. Running Tunnels use them on next start.
     pub(crate) fn sync_tunnels(&self, tunnels: impl IntoIterator<Item = Tunnel>) {
         for tunnel in tunnels {
@@ -480,33 +462,18 @@ impl AppController {
         Ok(())
     }
 
-    /// A task that saves `known_hosts.json` whenever a session or Tunnel reports a pin change.
+    /// A task that saves `known_hosts.json` whenever a Tunnel reports a pin change.
     /// It subscribes immediately, so no event after this call is missed.
     pub fn known_hosts_autosave(&self) -> impl Future<Output = ()> + Send + 'static {
-        let mut sessions = self.inner.manager.subscribe_events();
         let mut tunnels = self.inner.tunnels.subscribe_events();
         let controller = self.clone();
         async move {
-            let (mut sessions_open, mut tunnels_open) = (true, true);
-            while sessions_open || tunnels_open {
+            loop {
                 // After a lag an event may have been lost, so save to be safe.
-                let save = tokio::select! {
-                    event = sessions.recv(), if sessions_open => match event {
-                        Ok(RuntimeEvent::KnownHostsChanged { .. }) | Err(RecvError::Lagged(_)) => true,
-                        Ok(_) => false,
-                        Err(RecvError::Closed) => {
-                            sessions_open = false;
-                            false
-                        }
-                    },
-                    event = tunnels.recv(), if tunnels_open => match event {
-                        Ok(TunnelEvent::KnownHostsChanged { .. }) | Err(RecvError::Lagged(_)) => true,
-                        Ok(_) => false,
-                        Err(RecvError::Closed) => {
-                            tunnels_open = false;
-                            false
-                        }
-                    },
+                let save = match tunnels.recv().await {
+                    Ok(TunnelEvent::KnownHostsChanged { .. }) | Err(RecvError::Lagged(_)) => true,
+                    Ok(_) => false,
+                    Err(RecvError::Closed) => return,
                 };
                 if save {
                     let saver = controller.clone();
@@ -524,6 +491,15 @@ impl AppController {
     // -----------------------------------------------------------------------------------------
     // Vault lifecycle.
     // -----------------------------------------------------------------------------------------
+
+    pub fn get_state_summary(&self) -> StateSummary {
+        let config = self.config_snapshot();
+        StateSummary {
+            vault: self.vault_status(),
+            host_count: config.hosts.len(),
+            key_count: config.keys.len(),
+        }
+    }
 
     pub fn vault_status(&self) -> VaultStatus {
         VaultStatus {
@@ -710,9 +686,8 @@ impl AppController {
         Ok(self.vault_status())
     }
 
-    /// Resumes sessions, Tunnels, and Proxies that were waiting in `Locked`.
+    /// Resumes Tunnels and Proxies that were waiting in `Locked`.
     async fn on_vault_unlocked(&self) {
-        self.inner.manager.on_vault_unlocked().await;
         self.resume_locked_v2().await;
     }
 
@@ -774,13 +749,13 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn notify_system_wake_is_callable_without_sessions() {
+    async fn notify_system_wake_is_callable_without_tunnels() {
         let dir = TempDir::new();
         let c = controller(&dir);
         c.notify_system_wake();
         c.notify_system_wake();
         tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(c.manager().snapshots().is_empty());
+        assert!(c.tunnels().snapshots().is_empty());
     }
 
     #[tokio::test]
@@ -1014,13 +989,32 @@ mod tests {
         let dir = TempDir::new();
         let c = controller(&dir);
         c.mutate_config(|config| {
-            config.sessions.push(profile("persisted", 22));
+            config.tunnels.push(tunnels::tests::tunnel("persisted", 22));
             Ok(())
         })
         .unwrap();
         drop(c);
         let c = controller(&dir);
-        assert_eq!(c.config_snapshot().sessions[0].name, "persisted");
+        assert_eq!(c.config_snapshot().tunnels[0].name, "persisted");
+    }
+
+    #[tokio::test]
+    async fn sessions_left_in_a_schema_2_config_migrate_on_open() {
+        let dir = TempDir::new();
+        let path = dir.path().join("config.json");
+        let leftover = AppConfig {
+            schema_version: SCHEMA_VERSION,
+            sessions: vec![profile("beta", 22)],
+            ..AppConfig::default()
+        };
+        save_app_config(&path, &leftover).unwrap();
+
+        let c = controller(&dir);
+        let config = c.config_snapshot();
+        assert!(config.sessions.is_empty());
+        assert_eq!(config.tunnels[0].name, "beta");
+        assert_eq!(c.tunnels().snapshots()[0].id, config.tunnels[0].id);
+        assert_eq!(c.proxies().snapshots()[0].name, "beta");
     }
 
     #[tokio::test]
@@ -1047,7 +1041,6 @@ mod tests {
         // Both managers hold the migrated items.
         assert_eq!(c.tunnels().snapshots()[0].id, config.tunnels[0].id);
         assert_eq!(c.proxies().snapshots()[0].id, config.proxies[0].id);
-        assert!(c.manager().snapshots().is_empty());
 
         // Fresh documents are written at the current schema, so a reopen migrates nothing.
         drop(c);
@@ -1106,19 +1099,16 @@ mod tests {
         let c = controller(&dir);
         let saver = tokio::spawn(c.known_hosts_autosave());
 
-        let session = node.session("autosave");
-        let id = session.id;
-        c.mutate_config(|config| {
-            config.sessions.push(session.clone());
-            Ok(())
-        })
-        .unwrap();
-        c.sync_profiles([session]);
-        c.manager().start(id).await.unwrap();
-        let prompt = wait_for_prompt(&c, id).await;
+        let mut tunnel = tunnels::tests::tunnel("autosave", node.port);
+        tunnel.forward.enabled = true;
+        tunnel.forward.http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        tunnel.forward.socks_port = 0;
+        let id = c.upsert_tunnel(tunnel).unwrap().id;
+        c.tunnels().start(id).await.unwrap();
+        let prompt = wait_for_tunnel_prompt(&c, id).await;
 
         // Bypass the controller's own save so only the event listener can write the file.
-        c.manager().approve_host_key(id, &prompt.sha256).unwrap();
+        c.tunnels().approve_host_key(id, &prompt.sha256).unwrap();
         let path = dir.path().join("known_hosts.json");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !path.exists() {
@@ -1128,7 +1118,7 @@ mod tests {
         let saved = load_known_hosts(&path).unwrap();
         assert!(saved.get(&prompt.hop_id, &prompt.host, prompt.port).unwrap().approved);
 
-        c.manager().stop(id).await.unwrap();
+        c.tunnels().stop(id).await.unwrap();
         saver.abort();
     }
 }

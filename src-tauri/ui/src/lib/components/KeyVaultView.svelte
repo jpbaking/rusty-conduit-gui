@@ -15,7 +15,7 @@
   let renaming = $state.raw<KeyView | null>(null);
   let renameValue = $state("");
   let deleting = $state.raw<KeyView | null>(null);
-  let deleteUsage = $state.raw<Usage>({ hosts: [], sessions: [] });
+  let deleteUsage = $state.raw<Usage>({ hosts: [], tunnels: [], proxies: [], library_profiles: [] });
   let usageChanged = $state(false);
   let busy = $state(false);
   let dialogError = $state<string | null>(null);
@@ -33,10 +33,9 @@
   /** Every item a delete affects, with what kind it is. */
   const usageRefs = (usage: Usage) => [
     ...usage.hosts.map((ref) => ({ ...ref, kind: "Host" })),
-    ...usage.sessions.map((ref) => ({ ...ref, kind: "Session" })),
-    ...(usage.tunnels ?? []).map((ref) => ({ ...ref, kind: "Tunnel" })),
-    ...(usage.proxies ?? []).map((ref) => ({ ...ref, kind: "Proxy" })),
-    ...(usage.library_profiles ?? []).map((name) => ({ id: name, name, kind: "Profile Library" })),
+    ...usage.tunnels.map((ref) => ({ ...ref, kind: "Tunnel" })),
+    ...usage.proxies.map((ref) => ({ ...ref, kind: "Proxy" })),
+    ...usage.library_profiles.map((name) => ({ id: name, name, kind: "Profile Library" })),
   ];
 
   const usageNames = (usage: Usage) => usageRefs(usage).map((ref) => ref.name).join(", ");

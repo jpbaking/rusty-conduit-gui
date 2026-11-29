@@ -46,7 +46,7 @@ use zeroize::Zeroizing;
 
 use crate::forward_dialer::format_forward_upstream;
 use crate::logs::{redact, LogRingBuffer};
-use crate::manager::ManagerConfig;
+use crate::config::ManagerConfig;
 use crate::state::ListenerInfo;
 use crate::toml_watcher::{
     merge_external_toml_text, spawn_toml_watcher, TomlWatchEvent, TomlWatcherHandle,
@@ -943,7 +943,7 @@ impl ProxyManager {
         if let Some(m) = &mitm {
             handlers = handlers.with_mitm(Arc::new(m.interceptor.clone()), false);
         }
-        if proxy.socks_block_web || proxy.mitm.as_ref().is_some_and(|c| c.socks_block_web) {
+        if proxy.socks_block_web {
             handlers = handlers.with_socks_block_web();
         }
         let handlers: Arc<dyn ProtocolHandlers> = Arc::new(handlers);

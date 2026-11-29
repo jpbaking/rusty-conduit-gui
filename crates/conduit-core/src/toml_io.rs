@@ -748,9 +748,7 @@ pub fn export_rusty_conduit_toml(proxy: &Proxy) -> Result<TomlExport, TomlExport
         tcp_keepalive_retries: Some(n.tcp_keepalive_retries),
         allow,
         block,
-        socks_block_web: (proxy.socks_block_web
-            || proxy.mitm.as_ref().is_some_and(|m| m.socks_block_web))
-            .then_some(true),
+        socks_block_web: proxy.socks_block_web.then_some(true),
         error_page: None,
         mitm: proxy.mitm.as_ref().map(|m| mitm_to_file(m, &mut notes)),
         logging: Some(logging_to_file(&proxy.logging)),
@@ -1144,9 +1142,7 @@ pub fn export_rusty_conduit_ssh_toml(
         tcp_keepalive_retries: Some(n.tcp_keepalive_retries),
         allow,
         block,
-        socks_block_web: (proxy.socks_block_web
-            || proxy.mitm.as_ref().is_some_and(|m| m.socks_block_web))
-            .then_some(true),
+        socks_block_web: proxy.socks_block_web.then_some(true),
         error_page: None,
         ssh: Some(ssh),
         reverse,
@@ -1593,9 +1589,7 @@ pub fn export_rusty_conduit_switch_toml(
         tcp_keepalive_retries: Some(n.tcp_keepalive_retries),
         allow,
         block,
-        socks_block_web: (proxy.socks_block_web
-            || proxy.mitm.as_ref().is_some_and(|m| m.socks_block_web))
-            .then_some(true),
+        socks_block_web: proxy.socks_block_web.then_some(true),
         mitm: proxy.mitm.as_ref().map(|m| mitm_to_file(m, &mut notes)),
         logging: Some(logging_to_file(&proxy.logging)),
         profiles,
@@ -1959,7 +1953,8 @@ inherit = true
     #[test]
     fn toml_io_socks_block_web_is_top_level_only() {
         let mut proxy = direct_proxy();
-        proxy.mitm = Some(MitmConfig { socks_block_web: true, ..MitmConfig::default() });
+        proxy.mitm = Some(MitmConfig::default());
+        proxy.socks_block_web = true;
         let out = export_rusty_conduit_toml(&proxy).unwrap();
         let table: toml::Table = out.toml.parse().unwrap();
         assert_eq!(table.get("socks_block_web"), Some(&toml::Value::Boolean(true)));

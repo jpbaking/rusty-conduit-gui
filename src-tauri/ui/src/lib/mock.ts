@@ -39,9 +39,6 @@ import type {
   PortConflict,
   PortConflictReport,
   SessionProfile,
-  SessionSnapshot,
-  SessionState,
-  SessionView,
   ShellSnapshot,
   StateSummary,
   VaultStatus,
@@ -111,81 +108,7 @@ function profile(id: string, name: string, host: string, httpPort: number): Sess
   };
 }
 
-function withReverse(p: SessionProfile, httpPort: number): SessionProfile {
-  return { ...p, reverse: { ...p.reverse, enabled: true, reverse_http_port: httpPort } };
-}
 
-function withForwards(p: SessionProfile): SessionProfile {
-  const base = { enabled: true, bind: "127.0.0.1", proxy_protocol: "none" as const };
-  return {
-    ...p,
-    port_forwards: [
-      { ...base, id: "f0000000-0000-4000-8000-000000000001", direction: "local", name: "Staging DB", port: 15432, dest_host: "db.staging.internal", dest_port: 5432 },
-      { ...base, id: "f0000000-0000-4000-8000-000000000002", direction: "remote", name: "Webhook receiver", port: 9000, dest_host: "localhost", dest_port: 3000 },
-    ],
-  };
-}
-
-function forwardStatuses(p: SessionProfile): SessionSnapshot["port_forwards"] {
-  return p.port_forwards
-    .filter((f) => f.enabled)
-    .map((f) => ({
-      id: f.id,
-      direction: f.direction,
-      listen: `${f.bind}:${f.port}`,
-      destination: `${f.dest_host}:${f.dest_port}`,
-      error: null,
-    }));
-}
-
-function view(p: SessionProfile, state: SessionState, active = 0): SessionView {
-  const connected = state.state === "connected";
-  const runtime: SessionSnapshot = {
-    id: p.id,
-    name: p.name,
-    enabled: p.enabled,
-    state,
-    stats: connected
-      ? {
-          active_connections: active,
-          total_connections: 42,
-          bytes_sent: 1_482_113,
-          bytes_received: 20_911_004,
-          uptime_secs: 3_725,
-        }
-      : { ...IDLE_STATS },
-    listeners: connected
-      ? [
-          { role: "HTTP/HTTPS", addr: `${p.forward.bind}:${p.forward.http_port}` },
-          { role: "SOCKS4/4a/5", addr: `${p.forward.bind}:${p.forward.socks_port}` },
-        ]
-      : [],
-    remote_listeners:
-      connected && p.reverse.reverse_http_port
-        ? [{ role: "HTTP/HTTPS", addr: `${p.reverse.reverse_bind}:${p.reverse.reverse_http_port}` }]
-        : [],
-    port_forwards: connected ? forwardStatuses(p) : [],
-  };
-  return { profile: p, runtime };
-}
-
-const sessions: SessionView[] = [
-  view(
-    withForwards(withReverse(profile("11111111-1111-4111-8111-111111111111", "Staging bastion", "192.0.2.10", 3128), 8080)),
-    { state: "connected" },
-    3,
-  ),
-  view(profile("22222222-2222-4222-8222-222222222222", "Lab gateway", "198.51.100.7", 3130), {
-    state: "reconnecting",
-    attempt: 2,
-    next_retry_secs: 8,
-  }),
-  view(profile("33333333-3333-4333-8333-333333333333", "Edge target", "203.0.113.20", 3132), {
-    state: "needs_attention",
-    reason: "authentication failed",
-  }),
-  view(profile("44444444-4444-4444-8444-444444444444", "Archive", "192.0.2.44", 3134), { state: "stopped" }),
-];
 
 const vault: VaultStatus = { initialized: true, unlocked: true, keyring: false };
 let keys: KeyView[] = [
@@ -198,7 +121,7 @@ let keys: KeyView[] = [
     source: "Generated",
     created_at: Math.floor(Date.now() / 1000),
     used_by: 0,
-    usage: { hosts: [], sessions: [], tunnels: [], proxies: [], library_profiles: [] },
+    usage: { hosts: [], tunnels: [], proxies: [], library_profiles: [] },
   },
 ];
 let cas: CaView[] = [
@@ -210,7 +133,7 @@ let cas: CaView[] = [
     fingerprint_sha256: "SHA256:demoCaFingerprintForPreviewOnly",
     created_at: Math.floor(Date.now() / 1000),
     used_by: 0,
-    usage: { hosts: [], sessions: [], tunnels: [], proxies: [], library_profiles: [] },
+    usage: { hosts: [], tunnels: [], proxies: [], library_profiles: [] },
   },
 ];
 let autostart = false;
@@ -238,17 +161,7 @@ let pins: HostKeyEntry[] = [
   },
 ];
 const now = Math.floor(Date.now() / 1000);
-let logs: LogLine[] = Array.from({ length: 400 }, (_, seq) => ({
-  seq,
-  timestamp: now - 400 + seq,
-  text: `${["INFO", "INFO", "DEBUG", "WARN", "ERROR"][seq % 5]} sample log line ${seq}`,
-}));
 
-function find(args?: Record<string, unknown>): SessionView {
-  const session = sessions.find((s) => s.profile.id === args?.id);
-  if (!session) throw new ApiError("not_found", "session not found");
-  return session;
-}
 
 const WILDCARD_BINDS = new Set(["0.0.0.0", "::"]);
 const bindsOverlap = (a: string, b: string) =>
@@ -259,14 +172,14 @@ function mockPortConflicts(args?: Record<string, unknown>): PortConflictReport {
   const ports = new Set([Number(args?.httpPort), Number(args?.socksPort)].filter((p) => p !== 0));
   const conflicts: PortConflict[] = [];
   for (const port of ports) {
-    for (const { profile: other } of sessions) {
-      if (other.id === args?.sessionId || !bindsOverlap(bind, other.forward.bind)) continue;
+    for (const { profile: other } of tunnels) {
+      if (!other.forward.enabled || other.id === args?.tunnelId) continue;
       for (const [role, used] of [["HTTP", other.forward.http_port], ["SOCKS", other.forward.socks_port]] as const) {
         if (used === port) {
           conflicts.push({
             port,
-            kind: "session",
-            detail: `session "${other.name}" uses ${other.forward.bind}:${port} for ${role}`,
+            kind: "tunnel",
+            detail: `tunnel "${other.name}" uses ${other.forward.bind}:${port} for ${role}`,
           });
         }
       }
@@ -327,7 +240,7 @@ function mockOpensshCheck(args?: Record<string, unknown>): OpenSshBinaryInfo {
 
 // ---- v2: Tunnels, Proxies, and the Profile Library. ----
 
-const NO_USAGE = { hosts: [], sessions: [], tunnels: [], proxies: [], library_profiles: [] };
+const NO_USAGE = { hosts: [], tunnels: [], proxies: [], library_profiles: [] };
 
 function sampleTunnel(id: string, name: string, host: string): Tunnel {
   const base = profile(id, name, host, 0);
@@ -720,7 +633,7 @@ function dispatchV2(command: string, args?: Record<string, unknown>): unknown {
     }
     case "set_proxy_override": {
       const p = findProxy(args);
-      if (p.snapshot.state.state !== "running") throw new ApiError("runtime", "proxy is not running");
+      if (p.snapshot.state.state !== "running") throw new ApiError("proxy", "proxy is not running");
       const override = (args?.overrideProfile as string | null) ?? null;
       p.snapshot = proxySnapshot(p.profile, { ...p.snapshot.state, override_profile: override }, p.snapshot.config_generation);
       return structuredClone(p.snapshot);
@@ -846,8 +759,7 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
       return { tray_available: true, pending: [] } satisfies ShellSnapshot;
     case "vault_status":
       return { ...vault };
-    case "list_sessions":
-      return structuredClone(sessions);
+
     case "list_hosts":
       return [...hosts];
     case "list_forward_presets":
@@ -871,82 +783,10 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
     case "get_state_summary":
       return {
         vault: { ...vault },
-        session_count: sessions.length,
         host_count: hosts.length,
         key_count: keys.length,
-        sessions: sessions.map((s) => structuredClone(s.runtime)),
       } satisfies StateSummary;
-    case "get_session_logs":
-      return [...logs];
-    case "clear_session_logs":
-      logs = [];
-      return null;
-    case "start_session": {
-      const session = find(args);
-      session.runtime.state = { state: "connected" };
-      session.runtime.port_forwards = forwardStatuses(session.profile);
-      return null;
-    }
-    case "stop_session": {
-      const session = find(args);
-      session.runtime.state = { state: "stopped" };
-      session.runtime.stats = { ...IDLE_STATS };
-      session.runtime.listeners = [];
-      session.runtime.remote_listeners = [];
-      session.runtime.port_forwards = [];
-      return null;
-    }
-    case "upsert_session": {
-      const saved = structuredClone(args?.profile) as SessionProfile;
-      const existing = sessions.find((s) => s.profile.id === saved.id);
-      if (existing) {
-        existing.profile = saved;
-        existing.runtime.name = saved.name;
-      } else {
-        saved.id = crypto.randomUUID();
-        sessions.push(view(saved, { state: "stopped" }));
-      }
-      return saved;
-    }
-    case "duplicate_session": {
-      const copy = structuredClone(find(args).profile);
-      copy.id = crypto.randomUUID();
-      copy.name = `${copy.name.trim()} (copy)`;
-      copy.autostart = false;
-      for (const hop of copy.hops) {
-        const old = hop.hop_id;
-        hop.hop_id = crypto.randomUUID();
-        const pin = pins.find(({ key }) => key.hop_id === old && key.host === hop.host.host && key.port === hop.host.port);
-        if (pin) pins = [...pins, { ...structuredClone(pin), key: { ...pin.key, hop_id: hop.hop_id } }];
-      }
-      sessions.push(view(copy, { state: "stopped" }));
-      return structuredClone(copy);
-    }
-    case "delete_session": {
-      const session = find(args);
-      sessions.splice(sessions.indexOf(session), 1);
-      const hopIds = new Set(session.profile.hops.map((hop) => hop.hop_id));
-      pins = pins.filter(({ key }) => !hopIds.has(key.hop_id));
-      return null;
-    }
-    case "test_chain": {
-      // Stops at the first hop without a pin, like the real test, offering a demo key to trust.
-      const session = find(args);
-      let broken = false;
-      const hops = session.profile.hops.map((hop, hop_index) => {
-        const base = { hop_index, hop_id: hop.hop_id, host: hop.host.host, port: hop.host.port };
-        if (broken) return { ...base, status: "not_attempted", error: null, elapsed_ms: 0, host_key: null };
-        const pinned = pins.some(
-          ({ key }) => key.hop_id === hop.hop_id && key.host === hop.host.host && key.port === hop.host.port,
-        );
-        if (pinned) return { ...base, status: "connected", error: null, elapsed_ms: 25, host_key: null };
-        broken = true;
-        const host_key = { ...base, algorithm: "ssh-ed25519", sha256: `SHA256:demoKey${hop_index}ForPreviewOnly`, public_key_openssh: null };
-        testedKeys.set(session.profile.id, host_key);
-        return { ...base, status: "host_key_unknown", error: "unknown host key", elapsed_ms: 20, host_key };
-      });
-      return { session_id: session.profile.id, all_connected: !broken, hops };
-    }
+
     case "trust_tested_host_key": {
       const seen = testedKeys.get(String(args?.id));
       if (!seen) throw new ApiError("not_found", "tested host key not found");
@@ -1000,9 +840,14 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
       return { secret_ref: crypto.randomUUID(), has_secret: true };
     case "list_mitm_cas":
       return cas.map((ca) => {
-        const users = sessions.filter((s) => s.profile.mitm?.ca === ca.id);
-        const refs = users.map((s) => ({ id: s.profile.id, name: s.profile.name }));
-        return { ...ca, used_by: refs.length, usage: { hosts: [], sessions: refs, tunnels: [], proxies: [], library_profiles: [] } } satisfies CaView;
+        const ref = (v: { profile: { id: string; name: string } }) => ({ id: v.profile.id, name: v.profile.name });
+        const usage = {
+          hosts: [],
+          tunnels: tunnels.filter((t) => t.profile.mitm?.ca === ca.id).map(ref),
+          proxies: proxies.filter((p) => p.profile.mitm?.ca === ca.id).map(ref),
+          library_profiles: [],
+        };
+        return { ...ca, used_by: usage.tunnels.length + usage.proxies.length, usage } satisfies CaView;
       });
     case "import_mitm_ca": {
       const now = Math.floor(Date.now() / 1000);
@@ -1014,7 +859,7 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
         fingerprint_sha256: `SHA256:preview${cas.length}`,
         created_at: now,
         used_by: 0,
-        usage: { hosts: [], sessions: [], tunnels: [], proxies: [], library_profiles: [] },
+        usage: { hosts: [], tunnels: [], proxies: [], library_profiles: [] },
       };
       cas = [...cas, ca];
       return ca;
@@ -1025,50 +870,43 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
     case "delete_mitm_ca": {
       const ca = cas.find((c) => c.id === args?.id);
       if (!ca) throw new ApiError("not_found", "MITM CA not found");
-      const users = sessions.filter((s) => s.profile.mitm?.ca === ca.id);
-      const usage = { hosts: [], sessions: users.map((s) => ({ id: s.profile.id, name: s.profile.name })) };
-      if (users.length > 0 && !args?.force) return { deleted: false, used_by: users.length, usage } satisfies DeleteResult;
-      for (const s of users) {
-        if (s.profile.mitm) s.profile.mitm.ca = null;
-        s.runtime.state = { state: "stopped" };
+      const tunnelsUsing = tunnels.filter((t) => t.profile.mitm?.ca === ca.id);
+      const proxiesUsing = proxies.filter((p) => p.profile.mitm?.ca === ca.id);
+      const usage = {
+        hosts: [],
+        tunnels: tunnelsUsing.map((v) => ({ id: v.profile.id, name: v.profile.name })),
+        proxies: proxiesUsing.map((v) => ({ id: v.profile.id, name: v.profile.name })),
+        library_profiles: [],
+      };
+      const affected = [...tunnelsUsing, ...proxiesUsing];
+      if (affected.length > 0 && !args?.force)
+        return { deleted: false, used_by: affected.length, usage } satisfies DeleteResult;
+      for (const v of affected) {
+        if (v.profile.mitm) v.profile.mitm.ca = null;
       }
       cas = cas.filter((c) => c.id !== ca.id);
-      return { deleted: true, used_by: users.length, usage } satisfies DeleteResult;
+      return { deleted: true, used_by: affected.length, usage } satisfies DeleteResult;
     }
     case "delete_secret":
-      return { deleted: true, used_by: 0, usage: { hosts: [], sessions: [], tunnels: [], proxies: [], library_profiles: [] } } satisfies DeleteResult;
+      return { deleted: true, used_by: 0, usage: { hosts: [], tunnels: [], proxies: [], library_profiles: [] } } satisfies DeleteResult;
     case "upsert_host": {
       const saved = structuredClone(args?.host) as HostProfile;
       if (saved.id === NIL) saved.id = crypto.randomUUID();
       hosts = hosts.some((h) => h.id === saved.id)
         ? hosts.map((h) => (h.id === saved.id ? saved : h))
         : [...hosts, saved];
-      for (const session of sessions) {
-        for (const hop of session.profile.hops) if (hop.host.id === saved.id) hop.host = structuredClone(saved);
+      for (const tunnel of tunnels) {
+        for (const hop of tunnel.profile.hops) if (hop.host.id === saved.id) hop.host = structuredClone(saved);
       }
       return saved;
     }
     case "delete_host":
       hosts = hosts.filter((h) => h.id !== args?.id);
-      for (const session of sessions) {
-        for (const hop of session.profile.hops) if (hop.host.id === args?.id) hop.host.id = NIL;
+      for (const tunnel of tunnels) {
+        for (const hop of tunnel.profile.hops) if (hop.host.id === args?.id) hop.host.id = NIL;
       }
       return null;
-    case "promote_hop_to_host": {
-      const hop = sessions
-        .find((s) => s.profile.id === args?.sessionId)
-        ?.profile.hops.find((h) => h.hop_id === args?.hopId);
-      if (!hop) throw new ApiError("not_found", "hop not found");
-      const host: HostProfile = {
-        ...structuredClone(hop.host),
-        id: crypto.randomUUID(),
-        name: (args?.name as string | null) || hop.name,
-      };
-      hop.host.id = host.id;
-      hop.host.name = host.name;
-      hosts = [...hosts, host];
-      return host;
-    }
+
     case "resolve_close":
       return null;
     case "create_vault":
@@ -1104,7 +942,7 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
         source: generated ? "Generated" : (args?.source as KeyView["source"]),
         created_at: Math.floor(Date.now() / 1000),
         used_by: 0,
-        usage: { hosts: [], sessions: [], tunnels: [], proxies: [], library_profiles: [] },
+        usage: { hosts: [], tunnels: [], proxies: [], library_profiles: [] },
       };
       keys = [...keys, key];
       return key;
@@ -1138,7 +976,6 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
         path: String(args?.path),
         encrypted: args?.passphrase != null,
         with_secrets: withSecrets,
-        session_count: sessions.length,
         host_count: hosts.length,
         key_count: keys.length,
         ca_count: cas.length,
@@ -1153,9 +990,6 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
       return {
         encrypted: args?.passphrase != null,
         with_secrets: false,
-        sessions_added: 0,
-        sessions_updated: 0,
-        sessions_skipped: sessions.length,
         hosts_added: 0,
         presets_added: 0,
         presets_updated: 0,
@@ -1180,12 +1014,7 @@ function dispatch(command: string, args?: Record<string, unknown>): unknown {
         known_hosts_updated: 0,
         credentials_removed: 0,
       } satisfies ImportSummary;
-    case "approve_host_key":
-      find(args).runtime.state = { state: "connected" };
-      return null;
-    case "reject_host_key":
-      find(args).runtime.state = { state: "needs_attention", reason: "host key rejected" };
-      return null;
+
     default: {
       const handled = dispatchV2(command, args);
       if (handled !== NOT_HANDLED) return handled;

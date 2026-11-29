@@ -1,5 +1,5 @@
-//! Connects the tray to the app: Proxy, Tunnel, and session state flows to the menu, and menu
-//! picks flow to the [`AppController`] and the Manage Window.
+//! Connects the tray to the app: Proxy and Tunnel state flows to the menu, and menu picks flow
+//! to the [`AppController`] and the Manage Window.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,7 +28,7 @@ const HOST_POLL: Duration = Duration::from_millis(250);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 /// A second Quit within this time confirms the first.
 const QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(10);
-/// Longest a quit waits for sessions to stop.
+/// Longest a quit waits for Proxies and Tunnels to stop.
 const QUIT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the bridge needs from the desktop shell. Tests supply a recording fake.
@@ -38,11 +38,11 @@ pub trait ShellActions: Send + Sync + 'static {
     fn show_ui_event(&self, event: UiEvent);
     fn copy_to_clipboard(&self, text: &str) -> Result<(), String>;
     fn tray_availability_changed(&self, available: bool);
-    /// Stops sessions and exits the app.
+    /// Stops Proxies and Tunnels and exits the app.
     fn quit(&self);
 }
 
-/// Requires a second Quit when sessions are active, so a stray click cannot drop tunnels.
+/// Requires a second Quit while anything runs, so a stray click cannot drop tunnels.
 #[derive(Debug, Default)]
 pub struct QuitGuard {
     asked_at: Mutex<Option<Instant>>,
@@ -66,14 +66,12 @@ impl QuitGuard {
     }
 }
 
-/// What the tray shows for the current state. Proxies, Tunnels, and sessions are sorted by name
-/// so the menu order stays stable.
+/// What the tray shows for the current state. Proxies and Tunnels are sorted by name so the
+/// menu order stays stable.
 pub fn current_state(controller: &AppController) -> TrayState {
-    let summary = controller.get_state_summary();
-    let mut sessions = summary.sessions;
-    sessions.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    let vault = controller.vault_status();
     // Before a vault exists there is nothing to unlock.
-    let vault_locked = summary.vault.initialized && !summary.vault.unlocked;
+    let vault_locked = vault.initialized && !vault.unlocked;
 
     let proxies = controller.list_proxies().unwrap_or_else(|error| {
         eprintln!("tray could not list proxies: {error}");
@@ -120,7 +118,7 @@ pub fn current_state(controller: &AppController) -> TrayState {
         .collect();
     tunnels.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.as_uuid().cmp(&b.id.as_uuid())));
 
-    TrayState { proxies, tunnels, sessions, vault_locked }
+    TrayState { proxies, tunnels, vault_locked }
 }
 
 /// The menu for the current state.
@@ -151,15 +149,9 @@ async fn copy_url<S: ShellActions>(shell: &Arc<S>, url: String) {
     }
 }
 
-/// Opens the log drawer for a session, Proxy, or Tunnel (their ids never collide).
+/// Opens the log drawer for a Proxy or Tunnel (their ids never collide).
 async fn view_logs<S: ShellActions>(shell: &Arc<S>, session_id: uuid::Uuid) {
     on_shell(shell, move |s| s.show_ui_event(UiEvent::ViewLogs { session_id })).await;
-}
-
-/// Stops every Proxy and Tunnel, and every legacy session.
-async fn stop_everything(controller: &AppController) {
-    controller.stop_all_v2().await;
-    controller.stop_all().await;
 }
 
 /// Carries out one tray menu pick.
@@ -170,13 +162,9 @@ pub async fn handle_action<S: ShellActions>(
     action: TrayAction,
 ) {
     match action {
-        TrayAction::StartSession(id) => report("start", controller.start_session(id).await),
-        TrayAction::StopSession(id) => report("stop", controller.stop_session(id).await),
-        TrayAction::RestartSession(id) => report("restart", controller.restart_session(id).await),
         TrayAction::CopyHttpUrl { url, .. } | TrayAction::CopySocksUrl { url, .. } => {
             copy_url(shell, url).await;
         }
-        TrayAction::ViewLogs(session_id) => view_logs(shell, session_id).await,
         TrayAction::StartProxy(id) => report("start proxy", controller.start_proxy(id).await),
         TrayAction::StopProxy(id) => report("stop proxy", controller.stop_proxy(id).await),
         TrayAction::RestartProxy(id) => {
@@ -193,11 +181,8 @@ pub async fn handle_action<S: ShellActions>(
             report("restart tunnel", controller.restart_tunnel(id).await);
         }
         TrayAction::ViewTunnelLogs(id) => view_logs(shell, id.as_uuid()).await,
-        TrayAction::StartAll => {
-            controller.start_all().await;
-            controller.start_all_v2().await;
-        }
-        TrayAction::StopAll => stop_everything(controller).await,
+        TrayAction::StartAll => controller.start_all_v2().await,
+        TrayAction::StopAll => controller.stop_all_v2().await,
         TrayAction::UnlockVault => on_shell(shell, |s| s.show_ui_event(UiEvent::UnlockVault)).await,
         TrayAction::OpenManageWindow => on_shell(shell, |s| s.open_manage_window()).await,
         TrayAction::Quit => {
@@ -226,7 +211,6 @@ pub async fn run_bridge<B, S>(
 {
     let mut actions = backend.subscribe_actions();
     let mut actions_open = true;
-    let mut events = controller.subscribe_events();
     let mut proxy_events = controller.subscribe_proxy_events();
     let mut proxy_events_open = true;
     let mut tunnel_events = controller.subscribe_tunnel_events();
@@ -237,7 +221,8 @@ pub async fn run_bridge<B, S>(
     let mut available = true;
     let mut shown: Option<TrayMenuModel> = None;
 
-    loop {
+    // The runtime is gone once both managers have dropped their event streams.
+    while proxy_events_open || tunnel_events_open {
         let online = backend.host_status() == TrayHostStatus::Online;
         let wait_ended = waiting && (online || Instant::now() >= deadline);
         if wait_ended {
@@ -274,11 +259,6 @@ pub async fn run_bridge<B, S>(
                 }
                 None => actions_open = false,
             },
-            event = events.recv() => {
-                if matches!(event, Err(RecvError::Closed)) {
-                    return;
-                }
-            }
             // Any Proxy or Tunnel change redraws the menu on the next pass.
             event = proxy_events.recv(), if proxy_events_open => {
                 if matches!(event, Err(RecvError::Closed)) {
@@ -409,13 +389,13 @@ impl<R: Runtime> ShellActions for TauriShell<R> {
     }
 }
 
-/// Stops every Proxy, Tunnel, and session, waiting a bounded time, then exits.
+/// Stops every Proxy and Tunnel, waiting a bounded time, then exits.
 pub fn quit_app<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         if let Some(controller) = app.try_state::<AppController>() {
             let controller = controller.inner().clone();
-            if tokio::time::timeout(QUIT_STOP_TIMEOUT, stop_everything(&controller)).await.is_err() {
-                eprintln!("proxies, tunnels, or sessions did not stop in time; exiting anyway");
+            if tokio::time::timeout(QUIT_STOP_TIMEOUT, controller.stop_all_v2()).await.is_err() {
+                eprintln!("proxies or tunnels did not stop in time; exiting anyway");
             }
         }
         app.exit(0);
@@ -432,7 +412,7 @@ mod tests {
     use conduit_core::{ListenerConfig, Proxy, ProxyId, Tunnel, TunnelId};
 
     use super::*;
-    use crate::controller::test_support::{controller, hop, profile, TempDir};
+    use crate::controller::test_support::{controller, hop, TempDir};
 
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
@@ -546,9 +526,7 @@ mod tests {
 
     #[tokio::test]
     async fn tray_bridge_window_actions_reach_the_shell() {
-        let id = Uuid::new_v4();
         for (action, expected) in [
-            (TrayAction::ViewLogs(id), Call::Ui(UiEvent::ViewLogs { session_id: id })),
             (TrayAction::UnlockVault, Call::Ui(UiEvent::UnlockVault)),
             (TrayAction::OpenManageWindow, Call::Open),
             (TrayAction::Quit, Call::Quit),
@@ -559,27 +537,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tray_bridge_session_actions_reach_the_controller() {
+    async fn tray_bridge_tunnel_actions_reach_the_controller() {
         let dir = TempDir::new();
         let controller = controller(&dir);
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let saved = controller.upsert_session(profile("s", closed)).unwrap();
+        let saved = controller.upsert_tunnel(crate::controller::tunnels::tests::tunnel("t", closed)).unwrap();
         let shell = Arc::new(FakeShell::default());
         let quit = QuitGuard::default();
 
         for action in [
-            TrayAction::StartSession(saved.id),
-            TrayAction::RestartSession(saved.id),
-            TrayAction::StopSession(saved.id),
+            TrayAction::StartTunnel(saved.id),
+            TrayAction::RestartTunnel(saved.id),
+            TrayAction::StopTunnel(saved.id),
             TrayAction::StartAll,
             TrayAction::StopAll,
-            // An unknown session is reported, and must not panic.
-            TrayAction::StopSession(Uuid::new_v4()),
+            // An unknown Tunnel is reported, and must not panic.
+            TrayAction::StopTunnel(TunnelId::new()),
         ] {
             handle_action(&controller, &shell, &quit, action).await;
         }
         assert!(shell.calls().is_empty());
-        assert!(current_model(&controller).sessions[0].status.starts_with("Stopped"));
+        assert!(current_model(&controller).tunnels[0].status.starts_with("Stopped"));
     }
 
     #[test]

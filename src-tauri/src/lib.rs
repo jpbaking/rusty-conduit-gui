@@ -11,16 +11,14 @@ pub mod window;
 
 use std::sync::Arc;
 
-use conduit_runtime::RuntimeEvent;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime};
+use tauri::{AppHandle, Manager, RunEvent, Runtime};
 use tauri_plugin_autostart::ManagerExt as _;
-use tokio::sync::broadcast::error::RecvError;
 
 use commands::{AutostartControl, AutostartHandle};
 use controller::{AppController, ControllerOptions};
 use platform::CliFlags;
 use tray_bridge::TauriShell;
-use window::{ShellState, EVENT_RUNTIME, EVENT_RUNTIME_LAGGED, MAIN_WINDOW};
+use window::ShellState;
 
 /// Name of the login autostart entry, such as `rusty-conduit-gui.desktop` on Linux.
 const AUTOSTART_NAME: &str = "rusty-conduit-gui";
@@ -45,25 +43,6 @@ impl<R: Runtime> AutostartControl for PluginAutostart<R> {
         let manager = self.0.autolaunch();
         let result = if enabled { manager.enable() } else { manager.disable() };
         result.map_err(|e| e.to_string())
-    }
-}
-
-/// Forwards runtime events to the Manage Window. With no window open this does nothing.
-async fn forward_runtime_events<R: Runtime>(app: AppHandle<R>, controller: AppController) {
-    let mut events = controller.subscribe_events();
-    loop {
-        let sent = match events.recv().await {
-            Ok(event @ RuntimeEvent::StateChanged { .. })
-            | Ok(event @ RuntimeEvent::KnownHostsChanged { .. }) => {
-                app.emit_to(MAIN_WINDOW, EVENT_RUNTIME, event)
-            }
-            // Events were lost, so the UI must reload its state.
-            Err(RecvError::Lagged(_)) => app.emit_to(MAIN_WINDOW, EVENT_RUNTIME_LAGGED, ()),
-            Err(RecvError::Closed) => return,
-        };
-        if let Err(error) = sent {
-            eprintln!("could not forward a runtime event: {error}");
-        }
     }
 }
 
@@ -162,7 +141,6 @@ pub fn run() {
                 Err(error) => eprintln!("upgrade migration: could not migrate login autostart: {error}"),
             }
             app.manage(AutostartHandle::new(autostart));
-            tauri::async_runtime::spawn(forward_runtime_events(handle.clone(), controller.clone()));
             tauri::async_runtime::spawn(window::forward_proxy_events(
                 handle.clone(),
                 controller.subscribe_proxy_events(),
@@ -187,7 +165,6 @@ pub fn run() {
 
             // Tunnels and Proxies start whether or not a tray or window is available.
             tauri::async_runtime::spawn(async move {
-                controller.start_autostart().await;
                 controller.start_autostart_v2().await;
             });
             Ok(())

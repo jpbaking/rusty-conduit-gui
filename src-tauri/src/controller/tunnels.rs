@@ -20,7 +20,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::keys::{proxy_ref, DeleteResult, Usage, UsageRef};
-use super::sessions::HopTestResult;
+use super::hosts::HopTestResult;
 use super::{AppController, AppError};
 
 /// A saved Tunnel with its live view and the Proxies that route through it.
@@ -256,13 +256,12 @@ impl AppController {
         Ok(DeleteResult { deleted: true, used_by, usage })
     }
 
-    /// Removes the host-key pins of `hops` that no saved session or Tunnel still uses.
+    /// Removes the host-key pins of `hops` that no saved Tunnel still uses.
     fn forget_orphaned_pins(&self, hops: &[HopEntry], remaining: &AppConfig) -> Result<(), AppError> {
         let in_use: HashSet<&str> = remaining
-            .sessions
+            .tunnels
             .iter()
-            .flat_map(|s| s.hops.iter())
-            .chain(remaining.tunnels.iter().flat_map(|t| t.hops.iter()))
+            .flat_map(|t| t.hops.iter())
             .map(|h| h.hop_id.as_str())
             .collect();
         let orphaned: HashSet<&str> = hops
@@ -420,7 +419,7 @@ impl AppController {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::test_support::*;
     use super::super::SecretInput;
     use super::*;
@@ -600,9 +599,8 @@ mod tests {
         let node = spawn_node().await;
         let c = unlocked(&dir).await;
         let secret = c.set_password_secret(None, SecretInput::new(SERVER_PASSWORD)).unwrap();
-        let session = node.session("chain");
         let mut t = tunnel("chain", node.port);
-        t.hops = session.hops.clone();
+        t.hops = vec![hop("hop-0", node.port, Vec::new())];
         t.hops[0].host.auth = vec![AuthMethod::Password { secret: secret.secret_ref }];
         let t = c.upsert_tunnel(t).unwrap();
 

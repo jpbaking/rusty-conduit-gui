@@ -13,7 +13,6 @@ import {
   isPort,
   isSyntheticTarget,
   redactArgs,
-  sessionErrors,
   configLineArgs,
   portSpecError,
   proxyErrors,
@@ -274,241 +273,6 @@ describe("redactArgs", () => {
   });
 });
 
-describe("sessionErrors", () => {
-  test("a valid profile has no errors", () => {
-    assert.deepEqual(sessionErrors(validProfile()), {});
-  });
-
-  test("flags a missing name and missing hops", () => {
-    const profile = validProfile();
-    profile.name = "  ";
-    profile.hops = [];
-    const errors = sessionErrors(profile);
-    assert.equal(errors.name, "Enter a session name.");
-    assert.equal(errors.hops, "Add at least one hop. The last hop is the target.");
-  });
-
-  test("flags hop host fields by hop id", () => {
-    const profile = validProfile();
-    const hop = profile.hops[0];
-    if (!hop) throw new Error("the fixture has one hop");
-    hop.host.host = "";
-    hop.host.port = 0;
-    const errors = sessionErrors(profile);
-    assert.equal(errors["hop:hop-1:host"], "Enter a host name or IP address.");
-    assert.equal(errors["hop:hop-1:port"], "Use a port from 1 to 65535.");
-  });
-
-  test("checks connection caps; an empty reverse cap is allowed", () => {
-    const profile = validProfile();
-    profile.forward.max_connections = -1;
-    profile.reverse.reverse_max_connections = 1.5;
-    const errors = sessionErrors(profile);
-    assert.equal(errors["forward.max_connections"], "Use a whole number. 0 means unlimited.");
-    assert.equal(errors["reverse.max_connections"], "Use a whole number. 0 means unlimited.");
-    profile.reverse.reverse_max_connections = null;
-    assert.equal(sessionErrors(profile)["reverse.max_connections"], undefined);
-  });
-
-  test("requires a port on a proxy that is switched on", () => {
-    const profile = validProfile();
-    profile.forward.http_port = 0;
-    profile.forward.socks_port = 0;
-    let errors = sessionErrors(profile);
-    assert.equal(errors["forward.ports"], "Set an HTTP or SOCKS port, or switch the forward proxy off.");
-    assert.equal(errors.listeners, undefined);
-
-    profile.reverse.enabled = true;
-    errors = sessionErrors(profile);
-    assert.equal(errors["reverse.ports"], "Set an HTTP or SOCKS port, or switch the reverse proxy off.");
-
-    // Switched off, zero ports are fine; the reverse proxy with a port carries the session.
-    profile.forward.enabled = false;
-    profile.reverse.reverse_http_port = 8888;
-    assert.deepEqual(sessionErrors(profile), {});
-  });
-
-  test("requires the forward or reverse proxy to be on", () => {
-    const profile = validProfile();
-    profile.forward.enabled = false;
-    const errors = sessionErrors(profile);
-    assert.equal(errors.listeners, "Turn on the forward or reverse proxy, or a port forward.");
-    assert.equal(errors["forward.ports"], undefined);
-  });
-
-  test("a port forward alone is enough, and its fields are checked", () => {
-    const profile = validProfile();
-    profile.forward.enabled = false;
-    const forward = {
-      id: "f1",
-      enabled: true,
-      direction: "local" as const,
-      name: "",
-      bind: "127.0.0.1",
-      port: 15432,
-      dest_host: "db.internal",
-      dest_port: 5432,
-      proxy_protocol: "none" as const,
-    };
-    profile.port_forwards = [forward];
-    assert.deepEqual(sessionErrors(profile), {});
-
-    profile.port_forwards = [{ ...forward, port: 0, dest_host: "db:5432", dest_port: Number.NaN, bind: "x" }];
-    const errors = sessionErrors(profile);
-    assert.equal(errors["forwards:f1:port"], "Use a port from 1 to 65535.");
-    assert.equal(errors["forwards:f1:dest_port"], "Use a port from 1 to 65535.");
-    assert.equal(errors["forwards:f1:bind"], "Use an IP address, such as 127.0.0.1.");
-    assert.ok(errors["forwards:f1:dest_host"]);
-    assert.equal(errors.listeners, undefined);
-  });
-
-  test("port forwards must not collide with a proxy or each other", () => {
-    const profile = validProfile();
-    const base = {
-      enabled: true,
-      direction: "local" as const,
-      name: "",
-      bind: "0.0.0.0",
-      dest_host: "db",
-      dest_port: 1,
-      proxy_protocol: "none" as const,
-    };
-    profile.port_forwards = [
-      { ...base, id: "a", port: profile.forward.http_port },
-      { ...base, id: "b", port: 9000 },
-      { ...base, id: "c", port: 9000, bind: "127.0.0.1" },
-      { ...base, id: "d", port: 9000, direction: "remote" },
-      { ...base, id: "e", port: 9000, enabled: false },
-    ];
-    const errors = sessionErrors(profile);
-    assert.equal(errors["forwards:a:port"], `Port ${profile.forward.http_port} is already used by the forward proxy.`);
-    assert.equal(errors["forwards:b:port"], undefined);
-    assert.equal(errors["forwards:c:port"], "Another forward already listens on port 9000.");
-    assert.equal(errors["forwards:d:port"], undefined);
-    assert.equal(errors["forwards:e:port"], undefined);
-  });
-
-  test("allows an allowlist and blocklist together and still checks each rule", () => {
-    const profile = validProfile();
-    profile.forward.allow = ["test.domain.net"];
-    profile.forward.block = ["*.domain.net"];
-    profile.reverse.reverse_allow = ["*.example.com"];
-    profile.reverse.reverse_block = ["10.0.0.0/33"];
-    const errors = sessionErrors(profile);
-    assert.equal(errors["filters.forward.conflict"], undefined);
-    assert.equal(errors["filters.reverse.conflict"], undefined);
-    assert.equal(errors["filters.reverse.block:0"], 'CIDR prefix exceeds /32 in "10.0.0.0/33".');
-  });
-
-  test("requires a MITM certificate TTL of at least 10 seconds", () => {
-    const profile = validProfile();
-    profile.mitm = {
-      ca: "ca-1",
-      cert_ttl: 9,
-      cert_cache_max_entries: 0,
-      socks_block_web: false,
-      ...STRICT_TLS,
-    };
-    assert.equal(
-      sessionErrors(profile)["mitm.cert_ttl"],
-      "Use a whole number of at least 10 seconds.",
-    );
-    profile.mitm.cert_ttl = 10;
-    assert.deepEqual(sessionErrors(profile), {});
-  });
-
-  test("checks every MITM insecure host rule", () => {
-    const profile = validProfile();
-    profile.mitm = {
-      ca: "ca-1",
-      cert_ttl: 3600,
-      cert_cache_max_entries: 0,
-      socks_block_web: false,
-      upstream_tls_mode: "allowlist",
-      insecure_hosts: ["localhost", "*.corp.local", "10.0.0.0/8"],
-      bypass_hosts: [],
-    };
-    assert.deepEqual(sessionErrors(profile), {});
-    profile.mitm.insecure_hosts = ["localhost", "10.0.0.0/33"];
-    assert.equal(sessionErrors(profile)["mitm.insecure_hosts"], 'CIDR prefix exceeds /32 in "10.0.0.0/33".');
-    // Like the backend, a saved list is checked in every mode.
-    profile.mitm.upstream_tls_mode = "insecure_all";
-    assert.ok(sessionErrors(profile)["mitm.insecure_hosts"]);
-    profile.mitm.insecure_hosts = [];
-    assert.deepEqual(sessionErrors(profile), {});
-  });
-
-  test("checks every MITM bypass host rule", () => {
-    const profile = validProfile();
-    profile.mitm = {
-      ca: "ca-1",
-      cert_ttl: 3600,
-      cert_cache_max_entries: 0,
-      socks_block_web: false,
-      ...STRICT_TLS,
-      bypass_hosts: ["*.bank.example", "192.0.2.10", "10.0.0.0/8"],
-    };
-    assert.deepEqual(sessionErrors(profile), {});
-    profile.mitm.bypass_hosts = ["*.bank.example", "bad*.example"];
-    assert.ok(sessionErrors(profile)["mitm.bypass_hosts"]);
-    assert.equal(sessionErrors(profile)["mitm.insecure_hosts"], undefined);
-  });
-
-  test("requires a MITM CA to be chosen", () => {
-    const profile = validProfile();
-    profile.mitm = { ca: null, cert_ttl: 3600, cert_cache_max_entries: 0, socks_block_web: false, ...STRICT_TLS };
-    assert.equal(sessionErrors(profile)["mitm.ca"], "Choose a CA, or upload one.");
-    profile.mitm.ca = "ca-1";
-    assert.deepEqual(sessionErrors(profile), {});
-  });
-
-  test("rejects a reconnect initial delay above the maximum", () => {
-    const profile = validProfile();
-    profile.tunnel.reconnect_initial_delay = 120;
-    profile.tunnel.reconnect_max_delay = 60;
-    assert.equal(
-      sessionErrors(profile)["tunnel.reconnect_initial_delay"],
-      "The initial delay cannot exceed the maximum delay.",
-    );
-  });
-
-  test("checks TCP keepalive ranges like the engine", () => {
-    const profile = validProfile();
-    profile.tunnel.tcp_keepalive = 32_768;
-    profile.tunnel.tcp_keepalive_interval = 0;
-    profile.tunnel.tcp_keepalive_retries = 128;
-    const errors = sessionErrors(profile);
-    assert.equal(errors["tunnel.tcp_keepalive"], "Use 0 (off) or a whole number from 1 to 32767.");
-    assert.equal(errors["tunnel.tcp_keepalive_interval"], "Use a whole number from 1 to 32767.");
-    assert.equal(errors["tunnel.tcp_keepalive_retries"], "Use a whole number from 1 to 127.");
-
-    profile.tunnel.tcp_keepalive = 32_767;
-    profile.tunnel.tcp_keepalive_interval = 32_767;
-    profile.tunnel.tcp_keepalive_retries = 127;
-    assert.deepEqual(sessionErrors(profile), {});
-
-    // Off: interval and probes are not checked.
-    profile.tunnel.tcp_keepalive = 0;
-    profile.tunnel.tcp_keepalive_interval = Number.NaN;
-    profile.tunnel.tcp_keepalive_retries = 0;
-    assert.deepEqual(sessionErrors(profile), {});
-
-    profile.tunnel.tcp_keepalive = 1.5;
-    assert.equal(sessionErrors(profile)["tunnel.tcp_keepalive"], "Use 0 (off) or a whole number from 1 to 32767.");
-  });
-
-  test("applies the OpenSSH denylist for every engine", () => {
-    const profile = validProfile();
-    profile.openssh.extra_args = ["-C", "-oProxyCommand=nc %h %p"];
-    const errors = sessionErrors(profile);
-    assert.equal(errors["openssh.extra_args:0"], undefined);
-    assert.equal(
-      errors["openssh.extra_args:1"],
-      '"-oProxyCommand=nc %h %p" uses the forbidden flag ProxyCommand.',
-    );
-  });
-});
-
 describe("configLineArgs", () => {
   test("finds ssh_config lines and offers the -o form", () => {
     assert.deepEqual(configLineArgs(["Compression yes", "-v", "ServerAliveInterval=30"]), [
@@ -635,7 +399,7 @@ describe("tunnelErrors", () => {
     assert.ok(tunnelErrors(badFilter)["filters.forward.block:0"]);
 
     // MITM with missing CA is ignored when forward listener is off, rejected when on.
-    const badMitm = { ca: null, cert_ttl: 3600, cert_cache_max_entries: 0, socks_block_web: false, ...STRICT_TLS };
+    const badMitm = { ca: null, cert_ttl: 3600, cert_cache_max_entries: 0, ...STRICT_TLS };
     assert.deepEqual(tunnelErrors({ ...t, mitm: badMitm }), {});
     const onNoPorts = { ...t, forward: { ...t.forward, enabled: true, http_port: 0, socks_port: 0 }, mitm: badMitm };
     const errs = tunnelErrors(onNoPorts);
@@ -684,13 +448,12 @@ describe("proxyErrors", () => {
 
   test("checks MITM, network, filter, and logging", () => {
     const p = validProxy();
-    assert.ok(proxyErrors({ ...p, mitm: { ca: null, cert_ttl: 3600, cert_cache_max_entries: 0, socks_block_web: false, ...STRICT_TLS } }, [TUNNEL_ID])["mitm.ca"]);
-    assert.ok(proxyErrors({ ...p, mitm: { ca: "c", cert_ttl: 1, cert_cache_max_entries: 0, socks_block_web: false, ...STRICT_TLS } }, [TUNNEL_ID])["mitm.cert_ttl"]);
+    assert.ok(proxyErrors({ ...p, mitm: { ca: null, cert_ttl: 3600, cert_cache_max_entries: 0, ...STRICT_TLS } }, [TUNNEL_ID])["mitm.ca"]);
+    assert.ok(proxyErrors({ ...p, mitm: { ca: "c", cert_ttl: 1, cert_cache_max_entries: 0, ...STRICT_TLS } }, [TUNNEL_ID])["mitm.cert_ttl"]);
     const allowlist = {
       ca: "c",
       cert_ttl: 3600,
       cert_cache_max_entries: 0,
-      socks_block_web: false,
       upstream_tls_mode: "allowlist" as const,
       insecure_hosts: ["*.corp.local", "bad*.example"],
       bypass_hosts: [],
