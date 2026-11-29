@@ -1,6 +1,6 @@
 # phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
 
-- Status: todo
+- Status: ongoing
 - Owner: planner
 - Depends on: none
 - Goal: `orphan::guard_command` arms a forked watchdog on macOS, and a test that kills a helper parent process hard proves the guarded child dies on macOS and Linux.
@@ -39,7 +39,7 @@ docker run --rm --init -v "$(cd .. && pwd)":/ws -w /ws/rusty-conduit-gui -e CARG
 - Any change outside `## Scope` seems necessary → stop, set Status: needs-human — reason: the file and why.
 
 ## Log
-- (append-only, one line per event)
+- began phase (planner)
 
 ## Evidence
 - (append-only: command → observed result)

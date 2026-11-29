@@ -4,7 +4,7 @@
 - Goal ID: 20261130-gui-orphan-guard-and-pipe-acls
 - Outcome: In `conduit-openssh`, the main `ssh` child dies with the GUI on macOS (as it already does on Linux and Windows, now proven by tests), and on Windows the per-Tunnel agent pipe and runtime directory grant access only to the current user.
 - Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
-- Goal status: approved
+- Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: none
 
@@ -24,14 +24,14 @@
 - Work upstream at start: none
 
 ## Phases
-- [todo] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
+- [ongoing] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
 - [todo] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: approved; goal branch created
+- Current position: phase-0001 ongoing
 - Next role: planner
-- Next action: begin phase-0001
+- Next action: continue phase-0001 sub-task 1
 - Last verified evidence: none
 - Blockers: none
 
@@ -44,3 +44,4 @@
 ## Log
 - created ledger with 3 phases. Survey: Windows already guards both `ssh` processes with per-child Job Objects (`orphan::JobGuard`) and macOS guards only the hop-proxy's inner `ssh` (`watch_parent` in `conduit-worker`); the main `ssh` is unguarded on macOS. `docs/OPTIMIZATION.md` in the workspace described this wrongly and is corrected after this goal
 - 2026-11-30: user approved the plan, the goal branch, and pushing plus a draft PR after phase-0002 (Gates A–C)
+- began phase-0001 (planner)
