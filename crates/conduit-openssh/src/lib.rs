@@ -13,6 +13,8 @@ pub mod known_hosts;
 pub mod orphan;
 pub mod runtime_dir;
 pub mod supervisor;
+#[cfg(windows)]
+mod win_acl;
 
 pub use agent_server::IsolatedAgentServer;
 pub use askpass::{run_askpass_client, AskpassError, AskpassServer};

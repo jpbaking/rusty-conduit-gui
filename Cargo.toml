@@ -47,6 +47,8 @@ elliptic-curve = { version = "0.14" }
 # conduit-openssh: alias hashing, random runtime names, and Unix file flags.
 ring = "0.17"
 libc = "0.2"
+# conduit-openssh on Windows: owner-only security descriptors for agent pipes and runtime dirs.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 # Keep debug builds of the workspace crates fast to compile.
 [profile.dev]

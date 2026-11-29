@@ -143,6 +143,14 @@ fn is_own_dir(path: &Path) -> bool {
     meta.is_dir()
 }
 
+/// Owner-only on Windows too: a short `TEMP` such as `C:\tmp` can grant other accounts access
+/// that a directory would otherwise inherit.
+#[cfg(windows)]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    crate::win_acl::create_owner_only_dir(path)
+}
+
+#[cfg(not(windows))]
 fn create_private_dir(path: &Path) -> io::Result<()> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
@@ -218,6 +226,25 @@ mod tests {
         fs::write(path.join("inner"), b"x").unwrap();
         drop(dir);
         assert!(!path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runtime_dir_dacl_is_owner_only() {
+        use crate::win_acl::{current_user_sid, testing};
+        let sid = current_user_sid().unwrap();
+        let dir = RuntimeDir::create().unwrap();
+        let sddl = testing::path_dacl(dir.path()).unwrap();
+        testing::assert_owner_only("runtime dir", &sddl, &sid, true);
+
+        // Files inherit the directory's only ACE.
+        let marker = dir.path().join(RUNTIME_MARKER);
+        let sddl = testing::path_dacl(&marker).unwrap();
+        testing::assert_owner_only("runtime marker file", &sddl, &sid, false);
+        let file = dir.path().join("f");
+        write_private_file(&file, b"x").unwrap();
+        let sddl = testing::path_dacl(&file).unwrap();
+        testing::assert_owner_only("runtime file", &sddl, &sid, false);
     }
 
     #[cfg(unix)]

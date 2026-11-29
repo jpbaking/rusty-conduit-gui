@@ -146,11 +146,17 @@ mod platform {
     use std::time::Duration;
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
-    fn create(endpoint: &str, first: bool) -> io::Result<NamedPipeServer> {
-        ServerOptions::new()
+    /// Every instance gets an owner-only DACL, so other local accounts cannot connect.
+    pub(super) fn create(endpoint: &str, first: bool) -> io::Result<NamedPipeServer> {
+        let mut security = crate::win_acl::owner_only_pipe()?;
+        let mut options = ServerOptions::new();
+        options
             .first_pipe_instance(first)
-            .reject_remote_clients(true)
-            .create(endpoint)
+            .reject_remote_clients(true);
+        // SAFETY: `security` is a valid `SECURITY_ATTRIBUTES` that outlives the call.
+        unsafe {
+            options.create_with_security_attributes_raw(endpoint, security.as_mut_ptr().cast())
+        }
     }
 
     pub(super) fn spawn(
@@ -189,6 +195,24 @@ mod platform {
     }
 
     pub(super) fn cleanup(_endpoint: &str) {}
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use crate::win_acl::{current_user_sid, testing};
+    use std::os::windows::io::AsRawHandle;
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    #[tokio::test]
+    async fn agent_pipe_dacl_is_owner_only() {
+        let sid = current_user_sid().unwrap();
+        let endpoint = format!(r"\\.\pipe\rc-dacl-test-{}", std::process::id());
+        let _first = super::platform::create(&endpoint, true).unwrap();
+        let _next = super::platform::create(&endpoint, false).unwrap();
+        let client = ClientOptions::new().open(&endpoint).unwrap();
+        let sddl = testing::handle_dacl(client.as_raw_handle()).unwrap();
+        testing::assert_owner_only("agent pipe", &sddl, &sid, true);
+    }
 }
 
 #[cfg(all(test, unix))]

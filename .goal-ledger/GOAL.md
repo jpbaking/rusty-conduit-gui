@@ -6,7 +6,7 @@
 - Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0001
+- Last completed phase: phase-0002
 
 ## Execution
 - Execution mode: delegated
@@ -25,14 +25,14 @@
 
 ## Phases
 - [done] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
-- [ongoing] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
+- [done] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0002 ongoing
+- Current position: phase-0002 done
 - Next role: planner
-- Next action: continue phase-0002 sub-task 1
-- Last verified evidence: phase-0001 Verify passed on macOS and the orphan tests in the Linux container (2026-11-30)
+- Next action: push the goal branch, open a draft PR, and delegate phase-0003
+- Last verified evidence: Full verification (GUI gate plus Windows clippy) passed on macOS (2026-11-30)
 - Blockers: none
 
 ## Review
@@ -47,3 +47,4 @@
 - began phase-0001 (planner)
 - closed phase-0001 (macOS watchdog for the main ssh; kill test passes on macOS and Linux, fails without the guard)
 - began phase-0002 (planner)
+- closed phase-0002 (owner-only Windows DACLs and the Job Object kill test; compile-checked for x86_64-pc-windows-gnu)

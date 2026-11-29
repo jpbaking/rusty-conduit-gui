@@ -1,6 +1,6 @@
 # phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
 
-- Status: ongoing
+- Status: done
 - Owner: planner
 - Depends on: phase-0001
 - Goal: On Windows, the agent pipe and runtime directory are created with a protected, current-user-only DACL, and the existing `JobGuard` gets a kill-the-parent test; all of it compiles for Windows from macOS.
@@ -20,11 +20,11 @@
 - Out: `crates/conduit-openssh/src/askpass.rs`, `crates/conduit-openssh/src/supervisor.rs`, `.github/workflows/`, macOS and Linux code paths, every other crate
 
 ## Sub-tasks
-1. [todo] Add `windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }` to the root `[workspace.dependencies]` and `windows-sys = { workspace = true }` under `[target.'cfg(windows)'.dependencies]` in `crates/conduit-openssh/Cargo.toml`; refresh the lock with `cargo check -p conduit-openssh --target x86_64-pc-windows-gnu` (without `--locked`) — done when: `git diff Cargo.lock` only adds `windows-sys 0.61.2` to dependency lists.
-2. [todo] Write `src/win_acl.rs` as described in Context, with `pub(crate) fn owner_only_dir() -> io::Result<SecurityAttributes>` and `owner_only_pipe()` — done when: Windows clippy passes.
-3. [todo] Use it in `agent_server.rs` (`create` for both the first and later pipe instances) and in `runtime_dir.rs` (`create_private_dir` on Windows) — done when: Windows clippy passes and host clippy still passes.
-4. [todo] Add Windows tests whose names contain `dacl` and which each print `SDDL <string>` before asserting: the runtime directory and its marker file read back (`GetNamedSecurityInfoW` + `ConvertSecurityDescriptorToStringSecurityDescriptorW`) as a protected DACL with exactly one ACE, for the current user's SID; the agent pipe, opened as a client from the test, reads back the same way (`GetSecurityInfo`); and the `JobGuard` kill-the-parent test in `orphan.rs` — done when: Windows clippy with `--all-targets` passes.
-5. [todo] Update `crates/conduit-openssh/DOX.md` (Local Contracts: Windows pipes and runtime directories are owner-only via `src/win_acl.rs`; Feature Map file lists) — done when: the doc names `win_acl.rs`.
+1. [done] Add `windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }` to the root `[workspace.dependencies]` and `windows-sys = { workspace = true }` under `[target.'cfg(windows)'.dependencies]` in `crates/conduit-openssh/Cargo.toml`; refresh the lock with `cargo check -p conduit-openssh --target x86_64-pc-windows-gnu` (without `--locked`) — done when: `git diff Cargo.lock` only adds `windows-sys 0.61.2` to dependency lists.
+2. [done] Write `src/win_acl.rs` as described in Context, with `pub(crate) fn owner_only_dir() -> io::Result<SecurityAttributes>` and `owner_only_pipe()` — done when: Windows clippy passes.
+3. [done] Use it in `agent_server.rs` (`create` for both the first and later pipe instances) and in `runtime_dir.rs` (`create_private_dir` on Windows) — done when: Windows clippy passes and host clippy still passes.
+4. [done] Add Windows tests whose names contain `dacl` and which each print `SDDL <string>` before asserting: the runtime directory and its marker file read back (`GetNamedSecurityInfoW` + `ConvertSecurityDescriptorToStringSecurityDescriptorW`) as a protected DACL with exactly one ACE, for the current user's SID; the agent pipe, opened as a client from the test, reads back the same way (`GetSecurityInfo`); and the `JobGuard` kill-the-parent test in `orphan.rs` — done when: Windows clippy with `--all-targets` passes.
+5. [done] Update `crates/conduit-openssh/DOX.md` (Local Contracts: Windows pipes and runtime directories are owner-only via `src/win_acl.rs`; Feature Map file lists) — done when: the doc names `win_acl.rs`.
 
 ## Verify
 ```sh
@@ -41,6 +41,16 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 ## Log
 - began phase (planner)
+- sub-task 1: windows-sys added to [workspace.dependencies] and conduit-openssh (cfg(windows)); lock gains one line
+- sub-task 2: `win_acl.rs` as planned; `create_owner_only_dir` relies on std mapping ERROR_ALREADY_EXISTS to ErrorKind::AlreadyExists, so `create_in`'s retry loop is unchanged
+- sub-task 3: `platform::create` made pub(super) for the pipe test; `create_private_dir` split into Windows and non-Windows versions
+- sub-task 4: tests `agent_pipe_dacl_is_owner_only` (agent_server::windows_tests), `runtime_dir_dacl_is_owner_only` (directory protected; marker and a written file inherit the single ACE, not protected), and the Windows half of `parent_kill_tests` (ping under a JobGuard; tasklist check)
+- formatting: no cargo fmt; `rustfmt --check` on the touched files showed differences only in new lines, applied by hand; `src/lib.rs` keeps a pre-existing import-order difference that predates this goal
+- planner amended phase-0003 sub-task 4: only the directory and pipe DACLs are protected; inherited file DACLs are not
+- phase done
 
 ## Evidence
-- (append-only: command → observed result)
+- `git diff Cargo.lock` → one line: `"windows-sys 0.61.2"` added to the conduit-openssh dependencies
+- deliberate type error in each of win_acl.rs, agent_server.rs (test), runtime_dir.rs (test), orphan.rs (Windows test) → Windows clippy reports E0308 each time; files restored, so every Windows change is type-checked
+- phase Verify: host clippy clean; Windows clippy (x86_64-pc-windows-gnu) clean; `cargo test -p conduit-openssh --locked` → lib 57 passed 1 ignored, loopback 6 passed
+- Full verification (GUI gate) on macOS → exit 0; Rust tests 667 passed 0 failed; PURE_RUST_CRYPTO_OK; UI check, tests, build ok; `src-tauri/ui/dist` unchanged

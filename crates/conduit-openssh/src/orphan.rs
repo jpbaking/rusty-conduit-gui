@@ -330,7 +330,7 @@ mod job {
 
 /// The kill tests run this test binary again as a separate parent process (`helper_parent`),
 /// which spawns one guarded child and prints its PID; the test then kills that parent hard.
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod parent_kill_tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
@@ -346,14 +346,15 @@ mod parent_kill_tests {
         if std::env::var_os(HELPER_ENV).is_none() {
             return;
         }
-        let mut child = spawn_guarded_child();
+        let (mut child, _guard) = spawn_guarded_child();
         println!("CHILD {}", child.id());
         std::io::stdout().flush().unwrap();
         // The kill test ends this process long before the child exits on its own.
         let _ = child.wait();
     }
 
-    fn spawn_guarded_child() -> std::process::Child {
+    #[cfg(unix)]
+    fn spawn_guarded_child() -> (std::process::Child, ()) {
         let mut command = Command::new("/bin/sleep");
         command
             .arg("30")
@@ -361,17 +362,51 @@ mod parent_kill_tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         guard_command(&mut command);
-        command.spawn().unwrap()
+        (command.spawn().unwrap(), ())
     }
 
+    /// The returned guard must stay alive: closing the job kills the child.
+    #[cfg(windows)]
+    fn spawn_guarded_child() -> (std::process::Child, JobGuard) {
+        use std::os::windows::io::AsRawHandle;
+        let mut command = Command::new("ping");
+        command
+            .args(["-n", "60", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        guard_command(&mut command);
+        let child = command.spawn().unwrap();
+        let guard = JobGuard::assign(child.as_raw_handle()).unwrap();
+        (child, guard)
+    }
+
+    #[cfg(unix)]
     fn is_running(pid: u32) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
 
+    #[cfg(windows)]
+    fn is_running(pid: u32) -> bool {
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(&format!(" {pid} "))
+    }
+
+    #[cfg(unix)]
     fn force_stop(pid: u32) {
         // SAFETY: `kill` takes integer arguments and touches no memory.
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+
+    #[cfg(windows)]
+    fn force_stop(pid: u32) {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output();
     }
 
     /// Starts the helper parent and returns it with its guarded child's PID.

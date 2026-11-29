@@ -21,7 +21,7 @@
 1. [todo] Check the toolchain and position: `rustc --version`, `cargo --version`, and `git log -1 --format=%s` — done when: all three print and the subject contains `phase-0003`.
 2. [todo] Run `cargo clippy -p conduit-openssh --all-targets --locked -- -D warnings` — done when: it exits 0.
 3. [todo] Run `cargo test -p conduit-openssh --locked`, then `cargo test -p conduit-openssh --locked --lib orphan::` four more times — done when: all five runs exit 0.
-4. [todo] Run `cargo test -p conduit-openssh --locked --lib dacl -- --nocapture` and `whoami /user`, and paste both outputs into `## Evidence` — done when: every `SDDL ` line the tests print is protected (`D:P`), has exactly one ACE, and that ACE's SID equals the SID `whoami /user` prints.
+4. [todo] Run `cargo test -p conduit-openssh --locked --lib dacl -- --nocapture` and `whoami /user`, and paste both outputs into `## Evidence` — done when: both tests pass, the `agent pipe` and `runtime dir` lines start with `D:P` (protected), and every `SDDL ` line has exactly one ACE whose SID equals the SID `whoami /user` prints (the file lines inherit it, shown as `ID`).
 
 ## Verify
 ```sh
