@@ -8,7 +8,7 @@ use conduit_tray::{
     APP_TITLE,
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Runtime};
 use tokio::sync::mpsc;
 
@@ -20,6 +20,27 @@ type ActionMap = Arc<Mutex<HashMap<String, TrayAction>>>;
 // These lists stay valid if a holder panics, so a poisoned lock is safe to reuse.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn dispatch(subscribers: &Subscribers, action: TrayAction) {
+    lock(subscribers).retain(|tx| tx.send(action.clone()).is_ok());
+}
+
+/// macOS opens the menu on any click (the Dock icon reopens the Manage Window). Windows opens
+/// it on a right-click only: a menu on left-click is modal and swallows a double-click.
+const MENU_ON_LEFT_CLICK: bool = cfg!(target_os = "macos");
+
+/// The action for a click on the icon itself. With the menu on right-click, a left click or
+/// double-click opens the Manage Window, as on other Windows tray icons.
+fn icon_click_action(event: &TrayIconEvent, menu_on_left_click: bool) -> Option<TrayAction> {
+    if menu_on_left_click {
+        return None;
+    }
+    match event {
+        TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+        | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => Some(TrayAction::OpenManageWindow),
+        _ => None,
+    }
 }
 
 // Menus treat `&` as a keyboard-accelerator marker, and `&&` as a literal ampersand.
@@ -119,16 +140,21 @@ impl<R: Runtime> TauriTrayBackend<R> {
         let subscribers: Subscribers = Arc::default();
 
         let (event_actions, event_subscribers) = (Arc::clone(&actions), Arc::clone(&subscribers));
+        let click_subscribers = Arc::clone(&subscribers);
         let mut builder = TrayIconBuilder::with_id(TRAY_ID)
             .menu(&menu)
-            // Menu-first: every action is in the menu on every click.
-            .show_menu_on_left_click(true)
+            .show_menu_on_left_click(MENU_ON_LEFT_CLICK)
             .tooltip(format!("{APP_TITLE} — {}", initial.summary))
             .icon_as_template(cfg!(target_os = "macos"))
             .on_menu_event(move |_app, event| {
                 let action = lock(&event_actions).get(event.id().as_ref()).cloned();
                 if let Some(action) = action {
-                    lock(&event_subscribers).retain(|tx| tx.send(action.clone()).is_ok());
+                    dispatch(&event_subscribers, action);
+                }
+            })
+            .on_tray_icon_event(move |_tray, event| {
+                if let Some(action) = icon_click_action(&event, MENU_ON_LEFT_CLICK) {
+                    dispatch(&click_subscribers, action);
                 }
             });
         if let Some(icon) = tray_icon(app) {
@@ -169,5 +195,53 @@ impl<R: Runtime> TrayBackend for TauriTrayBackend<R> {
     fn shutdown(self) {
         lock(&self.subscribers).clear();
         let _ = self.tray.set_visible(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::tray::TrayIconId;
+    use tauri::Rect;
+
+    fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: TrayIconId::new(TRAY_ID),
+            position: tauri::PhysicalPosition::default(),
+            rect: Rect::default(),
+            button,
+            button_state,
+        }
+    }
+
+    fn double_click(button: MouseButton) -> TrayIconEvent {
+        TrayIconEvent::DoubleClick {
+            id: TrayIconId::new(TRAY_ID),
+            position: tauri::PhysicalPosition::default(),
+            rect: Rect::default(),
+            button,
+        }
+    }
+
+    #[test]
+    fn left_click_or_double_click_opens_the_manage_window_when_the_menu_is_on_right_click() {
+        let open = Some(TrayAction::OpenManageWindow);
+        assert_eq!(icon_click_action(&double_click(MouseButton::Left), false), open);
+        assert_eq!(icon_click_action(&click(MouseButton::Left, MouseButtonState::Up), false), open);
+        for ignored in [
+            click(MouseButton::Left, MouseButtonState::Down),
+            click(MouseButton::Right, MouseButtonState::Up),
+            double_click(MouseButton::Right),
+            click(MouseButton::Middle, MouseButtonState::Up),
+        ] {
+            assert_eq!(icon_click_action(&ignored, false), None, "{ignored:?}");
+        }
+    }
+
+    #[test]
+    fn clicks_only_open_the_menu_when_it_is_on_left_click() {
+        assert_eq!(icon_click_action(&double_click(MouseButton::Left), true), None);
+        assert_eq!(icon_click_action(&click(MouseButton::Left, MouseButtonState::Up), true), None);
+        assert_eq!(MENU_ON_LEFT_CLICK, cfg!(target_os = "macos"));
     }
 }

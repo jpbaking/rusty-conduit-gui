@@ -160,7 +160,7 @@ Automated checks confirm that the installers exist, contain both binaries, and (
 ### All platforms
 
 - [ ] The app installs and launches, and **About** and `rusty-conduit-gui --version` show the tag's version (for example `0.2.0-beta.6`, with a **BETA** pill), not `-dev`.
-- [ ] A vault can be created, locked, and unlocked.
+- [ ] A vault can be created, and unlocks at launch with the Master Password and, when enabled, with the OS keyring. The app has no manual lock.
 - [ ] **Upgrade from v0.1.0:** with `rusty-conduit-ssh-gui` installed and holding data, installing v0.2.0 replaces it. The first launch shows the rename banner, and the old vault, sessions, host-key pins, and presets load unchanged.
 - [ ] A direct SSH connection works, and an unknown host key prompts for approval.
 - [ ] A multi-hop connection works, and **Test Connection** names the failing hop when one is broken.
@@ -174,6 +174,7 @@ Automated checks confirm that the installers exist, contain both binaries, and (
 - [ ] The tray menu lists **PROXIES** and **TUNNELS** sections, and their start, stop, and mode actions work.
 - [ ] The OpenSSH engine starts `conduit-worker` and connects.
 - [ ] Closing the window keeps sessions running in the tray.
+- [ ] After closing the window, it opens again from the Dock icon or by reopening the app (macOS), a click or double-click on the tray icon (Windows), and a click on the tray icon (Linux). The tray menu opens on any click on macOS and on right-click on Windows and Linux.
 - [ ] A second launch focuses the existing instance.
 - [ ] Autostart launches into the tray after login.
 - [ ] Logs and config exports contain no secrets.

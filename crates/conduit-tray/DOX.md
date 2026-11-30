@@ -11,6 +11,7 @@ Owns everything under `crates/conduit-tray/`. Inherits all root DOX rules and ad
 ## Local Contracts
 - Backends implement the `TrayBackend` trait; Linux uses the pure-Rust `ksni` backend (no GTK tray libraries). Windows and macOS plug in the Tauri adapter from `src-tauri`.
 - A missing D-Bus bus or watcher is reported as offline and retried — never a panic.
+- The `ksni` tray's primary click (`activate`) dispatches `TrayAction::OpenManageWindow`; its menu stays on the secondary click (`MENU_ON_ACTIVATE` stays `false`).
 - The menu model is built from runtime state only; it holds no secrets.
 
 ## Verification

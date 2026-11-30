@@ -171,11 +171,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("failed to build the Tauri application")
-        .run(|_app, event| {
+        .run(|_app, event| match event {
             // Closing the last window must leave tunnels and the tray running. An explicit
             // exit carries a code and is not blocked.
-            if let RunEvent::ExitRequested { code: None, api, .. } = event {
-                api.prevent_exit();
-            }
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            // A Dock click, or opening the running app again from Finder or Launchpad. These
+            // reach the running instance directly, not through the single-instance plugin.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => open_window_in_background(_app),
+            _ => {}
         });
 }

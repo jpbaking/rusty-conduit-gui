@@ -178,6 +178,11 @@ impl Tray for ConduitTray {
         }
     }
 
+    /// The primary click opens the Manage Window; the menu stays on the secondary click.
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.dispatcher.dispatch(TrayAction::OpenManageWindow);
+    }
+
     fn menu(&self) -> Vec<MenuItem<Self>> {
         build_menu(&self.model)
     }
@@ -404,6 +409,16 @@ mod tests {
         assert_eq!((pixmap[0].width, pixmap[0].height), (1, 1));
         assert_eq!(pixmap[0].data, vec![255, 10, 20, 30]);
         assert_eq!(branded.attention_icon_name(), "dialog-warning");
+    }
+
+    #[test]
+    fn ksni_activate_opens_the_manage_window_and_keeps_the_menu_secondary() {
+        const { assert!(!ConduitTray::MENU_ON_ACTIVATE) };
+        let mut icon = tray(tunnels_model(vec![tunnel("a")], false));
+        let mut actions = icon.dispatcher.subscribe();
+        icon.activate(0, 0);
+        assert_eq!(actions.try_recv().ok(), Some(TrayAction::OpenManageWindow));
+        assert!(actions.try_recv().is_err());
     }
 
     fn label(item: &MenuItem<ConduitTray>) -> &str {

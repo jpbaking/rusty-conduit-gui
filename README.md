@@ -81,6 +81,12 @@ python3 scripts/validate-release-config.py
 
 Launching the app while it is already running opens the existing window, unless the second launch uses `--tray` alone.
 
+After you close the window, the app keeps running in the tray. To open the window again:
+
+- **macOS:** click the app's Dock icon, open the app again from Finder or Launchpad, or choose **Open Manage Window…** in the menu-bar menu (which opens on any click).
+- **Windows:** click or double-click the tray icon. Right-click it for the menu.
+- **Linux:** click the tray icon. Right-click it for the menu.
+
 ## Documentation
 
 - [`docs/RELEASING.md`](docs/RELEASING.md): cutting releases, building installers, signing, and smoke tests
