@@ -846,5 +846,29 @@ mod tests {
                     if tunnel_id == t.id && forward_id == bad_fid
             ));
         }
+
+        // The same targets in composite slots, with no other upstream profile.
+        let composite = |http: String, fallback: String| {
+            let mut c = Proxy { name: "c".into(), ..Proxy::default() };
+            c.profiles.push(UpstreamProfile {
+                name: "vpn".into(),
+                kind: UpstreamKind::Composite { http, https: tunnel_target_name(t.id), fallback },
+                host: None,
+                port: None,
+                username: None,
+                password: None,
+                bypass: Vec::new(),
+                color: None,
+            });
+            c.routing.default = RouteOneOrMany::One("vpn".into());
+            c
+        };
+        let ok = composite(forward_target_name(t.id, fwd_ok), "direct".into());
+        validate_proxy_with_tunnels(&ok, std::slice::from_ref(&t), &[]).unwrap();
+        let bad = composite("direct".into(), forward_target_name(t.id, fwd_plain));
+        assert!(matches!(
+            validate_proxy_with_tunnels(&bad, std::slice::from_ref(&t), &[]),
+            Err(ProxyValidateError::UnknownTunnelForward { forward_id, .. }) if forward_id == fwd_plain
+        ));
     }
 }

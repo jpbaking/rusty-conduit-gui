@@ -2,8 +2,10 @@
   import { api, errorMessage } from "../api";
   import { store } from "../stores.svelte";
   import type { SecretRef, UpstreamKind, UpstreamKindName, UpstreamProfile } from "../types";
+  import { buildCompositeSlotGroups, formatTargetLabel, type UpstreamProfileLike } from "../routingRows";
   import { BUILTIN_PROFILES, isPort } from "../validate";
   import ModalDialog from "./ModalDialog.svelte";
+  import TargetSelect from "./TargetSelect.svelte";
 
   const uid = $props.id();
 
@@ -36,6 +38,16 @@
   let deleting = $state.raw<UpstreamProfile | null>(null);
 
   const vaultReady = $derived(store.vault.initialized && store.vault.unlocked);
+  const tunnels = $derived(store.tunnels.map((t) => t.profile));
+  /** Every upstream server name a Proxy may hold: library entries, then each Proxy's own. */
+  const knownUpstreams = $derived.by<UpstreamProfileLike[]>(() => {
+    const byName = new Map<string, UpstreamProfileLike>();
+    for (const p of [...store.profileLibrary, ...store.proxies.flatMap((proxy) => proxy.profile.profiles)]) {
+      if (p.name && !byName.has(p.name)) byName.set(p.name, { name: p.name, color: p.color });
+    }
+    return [...byName.values()];
+  });
+  const slotLabel = (value: string) => (value ? formatTargetLabel(value, tunnels, knownUpstreams) : "(none)");
 
   function kindFor(name: UpstreamKindName, previous: UpstreamKind): UpstreamKind {
     if (name === previous.type) return previous;
@@ -59,7 +71,9 @@
       const tunnel = store.tunnels.find((t) => t.profile.id === kind.tunnel_id);
       return `Tunnel: ${tunnel?.profile.name ?? "missing tunnel"}`;
     }
-    if (kind.type === "composite") return `HTTP → ${kind.http}, HTTPS → ${kind.https}, other → ${kind.fallback}`;
+    if (kind.type === "composite") {
+      return `HTTP → ${slotLabel(kind.http)}, HTTPS → ${slotLabel(kind.https)}, other → ${slotLabel(kind.fallback)}`;
+    }
     const label = KINDS.find((k) => k.value === kind.type)?.label ?? kind.type;
     return `${label} ${profile.host ?? "?"}:${profile.port ?? "?"}`;
   }
@@ -265,10 +279,20 @@
         </label>
         {#if errors.tunnel}<p class="field-error">{errors.tunnel}</p>{/if}
       {:else if kind.type === "composite"}
-        <label class="field">HTTP requests use <input bind:value={kind.http} spellcheck="false" /></label>
-        <label class="field">HTTPS requests use <input bind:value={kind.https} spellcheck="false" /></label>
-        <label class="field">Everything else uses <input bind:value={kind.fallback} spellcheck="false" /></label>
-        <small class="muted">Profile names in the Proxy that uses this, or direct / block.</small>
+        {@const slotGroups = buildCompositeSlotGroups(tunnels, knownUpstreams, edit.profile.name.trim())}
+        <label class="field">
+          HTTP requests use
+          <TargetSelect value={kind.http} groups={slotGroups} {tunnels} profiles={knownUpstreams} onchange={(v) => (kind.http = v)} />
+        </label>
+        <label class="field">
+          HTTPS requests use
+          <TargetSelect value={kind.https} groups={slotGroups} {tunnels} profiles={knownUpstreams} onchange={(v) => (kind.https = v)} />
+        </label>
+        <label class="field">
+          Everything else uses
+          <TargetSelect value={kind.fallback} groups={slotGroups} {tunnels} profiles={knownUpstreams} onchange={(v) => (kind.fallback = v)} />
+        </label>
+        <small class="muted">An upstream server picked here must also exist in the Proxy that uses this profile. Tunnels and their forwards work in any Proxy.</small>
       {:else}
         <div class="field-row">
           <label class="field grow">

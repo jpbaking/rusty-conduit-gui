@@ -458,6 +458,22 @@ export function buildProfileOptionGroups(
   return groups;
 }
 
+/**
+ * Options for a composite profile's HTTP / HTTPS / fallback slots: the same targets as routing
+ * (DIRECT, BLOCK, Tunnels, tagged local Tunnel forwards, upstream servers), without the
+ * composite itself.
+ */
+export function buildCompositeSlotGroups(
+  tunnels: readonly TunnelLike[],
+  profiles: readonly UpstreamProfileLike[],
+  compositeName: string,
+): ProfileOptionGroup[] {
+  return buildProfileOptionGroups(
+    tunnels,
+    profiles.filter((p) => p.name !== compositeName),
+  );
+}
+
 export function isKnownProfileOption(value: string, groups: readonly ProfileOptionGroup[]): boolean {
   return groups.some((group) => group.options.some((opt) => opt.value === value));
 }

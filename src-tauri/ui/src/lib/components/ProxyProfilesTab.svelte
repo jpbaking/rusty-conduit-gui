@@ -2,7 +2,9 @@
   import { api, errorMessage } from "../api";
   import { store } from "../stores.svelte";
   import type { Proxy, UpstreamKind, UpstreamKindName, UpstreamPasswordSource, UpstreamProfile } from "../types";
+  import { buildCompositeSlotGroups } from "../routingRows";
   import { BUILTIN_PROFILES } from "../validate";
+  import TargetSelect from "./TargetSelect.svelte";
 
   const KINDS: { value: Exclude<UpstreamKindName, "tunnel">; label: string }[] = [
     { value: "http", label: "HTTP proxy" },
@@ -22,6 +24,7 @@
   const errors = $derived(store.proxyDraftErrors);
   const vaultReady = $derived(store.vault.initialized && store.vault.unlocked);
   const names = $derived([...BUILTIN_PROFILES, ...profiles.map((p) => p.name).filter((n) => n)]);
+  const tunnels = $derived(store.tunnels.map((t) => t.profile));
   const importable = $derived(store.profileLibrary.filter((p) => !profiles.some((own) => own.name === p.name)));
   /** Live traffic per profile while the Proxy runs. */
   const counters = $derived(store.selectedProxy?.snapshot.profile_counters ?? {});
@@ -162,7 +165,7 @@
   <ul class="plain-list">
     <li><span class="pill ok">DIRECT</span> <span class="muted">connects straight to the destination</span></li>
     <li><span class="pill alert">BLOCK</span> <span class="muted">refuses the connection</span></li>
-    <li><span class="pill idle">SSH Tunnels</span> <span class="muted">picked directly in the Routing tab (including tagged local proxy forwards)</span></li>
+    <li><span class="pill idle">SSH Tunnels</span> <span class="muted">picked directly in the Routing tab and in composite profiles below (including tagged local proxy forwards)</span></li>
   </ul>
 </section>
 
@@ -253,20 +256,20 @@
           </select>
         </label>
       {:else if kind.type === "composite"}
+        {@const slotGroups = buildCompositeSlotGroups(tunnels, profiles, profile.name)}
         <div class="field-row">
           {#each COMPOSITE_FIELDS as field (field)}
             <label class="field grow">
               {field === "http" ? "HTTP uses" : field === "https" ? "HTTPS uses" : "Everything else uses"}
-              <select
+              <TargetSelect
                 value={kind[field]}
-                onchange={(e) => {
-                  const value = e.currentTarget.value;
-                  editProfile(index, (u) => (u.kind.type === "composite" ? { ...u, kind: { ...u.kind, [field]: value } } : u));
-                }}
-              >
-                {#if !names.includes(kind[field])}<option value={kind[field]}>{kind[field] || "(none)"}</option>{/if}
-                {#each names as name (name)}<option value={name}>{name}</option>{/each}
-              </select>
+                groups={slotGroups}
+                {tunnels}
+                {profiles}
+                invalid={!!errors[`profiles:${index}:composite.${field}`]}
+                onchange={(value) =>
+                  editProfile(index, (u) => (u.kind.type === "composite" ? { ...u, kind: { ...u.kind, [field]: value } } : u))}
+              />
             </label>
           {/each}
         </div>

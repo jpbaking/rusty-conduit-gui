@@ -792,4 +792,50 @@ mod tests {
         });
         assert_eq!(proxy_referenced_tunnels(&proxy), vec![t1, t2]);
     }
+
+    #[test]
+    fn composite_slots_resolve_to_tunnel_forwards_and_tunnels() {
+        use crate::v2_model::{forward_target_name, tunnel_target_name};
+        use rusty_conduit_engine::router::{RouteRequest, Router};
+        use rusty_conduit_engine::routing::Inbound;
+
+        let (forwards_tunnel, other_tunnel) = (TunnelId::new(), TunnelId::new());
+        let (http_fwd, socks_fwd) = (Uuid::new_v4(), Uuid::new_v4());
+        let http_wire = forward_target_name(forwards_tunnel, http_fwd);
+        let socks_wire = forward_target_name(forwards_tunnel, socks_fwd);
+        let tunnel_wire = tunnel_target_name(other_tunnel);
+
+        let mut composite = upstream(
+            "vpn",
+            UpstreamKind::Composite {
+                http: http_wire.clone(),
+                https: tunnel_wire.clone(),
+                fallback: socks_wire.clone(),
+            },
+        );
+        (composite.host, composite.port, composite.username) = (None, None, None);
+        let mut proxy = Proxy { name: "p".into(), profiles: vec![composite], ..Proxy::default() };
+        proxy.routing.default = RouteOneOrMany::One("vpn".into());
+
+        assert_eq!(proxy_referenced_tunnels(&proxy), vec![forwards_tunnel, other_tunnel]);
+        assert_eq!(
+            proxy_referenced_forwards(&proxy),
+            vec![(forwards_tunnel, http_fwd), (forwards_tunnel, socks_fwd)]
+        );
+
+        let input = proxy_to_routing_input(&proxy, &BTreeMap::new(), &[]).unwrap();
+        for wire in [&http_wire, &socks_wire, &tunnel_wire] {
+            assert_eq!(input.profiles[wire].kind, ProfileType::External, "{wire}");
+        }
+        input.validate().unwrap();
+        let router = Router::from_input(&input).unwrap();
+
+        let resolved = |inbound: Inbound, scheme: Option<&str>| {
+            let req = RouteRequest { inbound, host: "example.com", port: 443, scheme, url: None };
+            router.route(&req).unwrap().targets[0].profile.clone()
+        };
+        assert_eq!(resolved(Inbound::Http, Some("http")), http_wire);
+        assert_eq!(resolved(Inbound::Http, Some("https")), tunnel_wire);
+        assert_eq!(resolved(Inbound::Socks, None), socks_wire);
+    }
 }

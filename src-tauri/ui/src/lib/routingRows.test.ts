@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   CONDITION_GROUPS,
   applySimpleCondition,
+  buildCompositeSlotGroups,
   buildProfileOptionGroups,
   classifyRule,
   formatTargetLabel,
@@ -278,6 +279,19 @@ describe("routingRows profile option groups and target labels", () => {
     assert.deepEqual(groups[3]!.options, [{ value: "corp-http", label: "corp-http", color: "#3b82f6" }]);
     assert.equal(isKnownProfileOption("@forward:t-1:f-http", groups), true);
     assert.equal(isKnownProfileOption("@tunnel:missing", groups), false);
+  });
+
+  test("composite slots offer every routing target except the composite itself", () => {
+    const own = [...profiles, { name: "vpn", color: null }];
+    const groups = buildCompositeSlotGroups(tunnels, own, "vpn");
+    assert.deepEqual(
+      groups.map((g) => g.label),
+      ["Built-in", "Tunnels", "Tunnel forwards", "Upstream servers"],
+    );
+    assert.equal(isKnownProfileOption("@forward:t-1:f-socks", groups), true);
+    assert.equal(isKnownProfileOption("@tunnel:t-1", groups), true);
+    assert.equal(isKnownProfileOption("corp-http", groups), true);
+    assert.equal(isKnownProfileOption("vpn", groups), false);
   });
 
   test("formats single targets, failover chains, and missing targets", () => {
