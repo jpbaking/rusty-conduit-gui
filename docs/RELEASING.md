@@ -66,7 +66,7 @@ No sibling checkout is needed, locally or in CI. Cargo fetches that tag on the f
 Install the prerequisites:
 
 - Rust stable, Node 22, and Python 3
-- Tauri CLI: `cargo install tauri-cli --version 2.12.6 --locked`
+- Tauri CLI: `npm ci` in `src-tauri/ui` installs it (`@tauri-apps/cli`, pinned to an exact version in `package.json`) as `src-tauri/ui/node_modules/.bin/tauri`
 - On Debian or Ubuntu:
 
 ```sh
@@ -79,7 +79,7 @@ Run these from the repository root:
 ```sh
 (cd src-tauri/ui && npm ci && npm run build)
 python3 scripts/stage-worker.py --profile release
-cargo tauri build --config src-tauri/tauri.bundle.conf.json
+src-tauri/ui/node_modules/.bin/tauri build --config src-tauri/tauri.bundle.conf.json
 python3 scripts/smoke-test-bundle.py --bundle-dir target/release/bundle --platform linux
 ```
 
@@ -89,7 +89,7 @@ For a specific target, pass the same triple to both build steps. The bundles the
 
 ```sh
 python3 scripts/stage-worker.py --target aarch64-unknown-linux-gnu
-cargo tauri build --config src-tauri/tauri.bundle.conf.json --target aarch64-unknown-linux-gnu
+src-tauri/ui/node_modules/.bin/tauri build --config src-tauri/tauri.bundle.conf.json --target aarch64-unknown-linux-gnu
 ```
 
 For a macOS Universal build:
@@ -97,7 +97,7 @@ For a macOS Universal build:
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 python3 scripts/stage-worker.py --universal-macos
-cargo tauri build --config src-tauri/tauri.bundle.conf.json --target universal-apple-darwin
+src-tauri/ui/node_modules/.bin/tauri build --config src-tauri/tauri.bundle.conf.json --target universal-apple-darwin
 python3 scripts/smoke-test-bundle.py --bundle-dir target/universal-apple-darwin/release/bundle --platform macos
 ```
 

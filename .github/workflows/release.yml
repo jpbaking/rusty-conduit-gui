@@ -17,7 +17,6 @@ env:
   # Cargo.toml pulls rusty-conduit-engine by tag (v0.8.0); fetching it with the
   # git CLI is more reliable on CI runners than Cargo's built-in git client.
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  TAURI_CLI_VERSION: 2.12.6
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -139,15 +138,13 @@ jobs:
           rustup default stable
           rustup target add $RUST_TARGETS
 
-      - name: Cache Rust builds and the Tauri CLI
+      - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rusty-conduit-gui -> target
           key: release-${{ matrix.name }}
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
-
+      # `npm ci` also installs the Tauri CLI, pinned in package.json as @tauri-apps/cli.
       - name: Build frontend
         working-directory: rusty-conduit-gui/src-tauri/ui
         run: |
@@ -197,7 +194,7 @@ jobs:
           else
             if [ "$RUNNER_OS" = "Windows" ]; then echo "::warning::Building unsigned Windows installers."; fi
           fi
-          cargo tauri build --config src-tauri/tauri.bundle.conf.json --target "$TARGET" "${extra[@]}"
+          src-tauri/ui/node_modules/.bin/tauri build --config src-tauri/tauri.bundle.conf.json --target "$TARGET" "${extra[@]}"
 
       - name: Build bundles (macOS)
         if: runner.os == 'macOS'
@@ -221,7 +218,7 @@ jobs:
               echo "::warning::Apple notarization credentials are incomplete. Skipping notarization."
             fi
           fi
-          cargo tauri build --config src-tauri/tauri.bundle.conf.json --target "$TARGET"
+          src-tauri/ui/node_modules/.bin/tauri build --config src-tauri/tauri.bundle.conf.json --target "$TARGET"
 
       - name: Smoke test bundles
         env:

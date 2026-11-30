@@ -1,58 +1,53 @@
-# GOAL — GUI: ssh parent-death guard on macOS and owner-only Windows pipes and runtime directories (F-01, F-02)
+# GOAL — Prebuilt Tauri CLI from npm in the release workflow (F-11)
 
 ## Goal
-- Goal ID: 20261130-gui-orphan-guard-and-pipe-acls
-- Outcome: In `conduit-openssh`, the main `ssh` child dies with the GUI on macOS (as it already does on Linux and Windows, now proven by tests), and on Windows the per-Tunnel agent pipe and runtime directory grant access only to the current user.
-- Done when: the kill-the-parent tests in `crates/conduit-openssh/src/orphan.rs` pass on macOS, Linux, and Windows; the Windows security-descriptor tests (agent pipe, runtime directory, and a file inside it each carry a protected DACL whose only ACE is the current user's SID) pass on Windows; `cargo clippy -p conduit-openssh --target x86_64-pc-windows-gnu` is clean; and the Full verification command passes on macOS.
+- Goal ID: 20261130-tauri-cli-from-npm
+- Outcome: The release workflow and the local build runbook use the prebuilt Tauri CLI that `npm ci` installs from `@tauri-apps/cli` (pinned exactly to `2.12.6` in `src-tauri/ui/package.json`), instead of compiling `tauri-cli` with `cargo install`.
+- Done when: `src-tauri/ui/package.json`, `src-tauri/ui/package-lock.json`, `.github/workflows/release.yml`, `docs/RELEASING.md`, and `DOX.md` are byte-identical to the planner's pre-verified scratch commit `ba4cf8fefcda115d43c4b7fca82989f5cf6c5487`, `src-tauri/ui/node_modules/.bin/tauri --version` prints `tauri-cli 2.12.6`, and the Full verification command exits 0.
 - Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0003
+- Last completed phase: phase-0002
 
 ## Execution
 - Execution mode: delegated
-- Planner tier: Claude Fable 5 on the macOS development machine (plans, writes phases 1–2, reviews, accepts)
-- Executor tier: an agent on the user's Windows host (runs phase-0003 only)
-- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo clippy -p conduit-openssh --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_ && (cd src-tauri/ui && npm run check && npm test && npm run build) && git diff --exit-code -- src-tauri/ui/dist
+- Planner tier: Claude Fable 5 (plans, pre-verifies every phase in the scratch worktree `/tmp/rcg-f11`, reviews, accepts)
+- Executor tier: opencode with `remote-lm/nvidia-nemotron-3.5-bolt-74b-a9b-24gb` (Nemotron, opencode's default model) in a herdr pane
+- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_ && (cd src-tauri/ui && npm ci && npm run check && npm test && npm run build) && git diff --exit-code -- src-tauri/ui/dist && docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -ignore 'label "windows-11-arm" is unknown' -ignore SC2086 .github/workflows/*.yml && git diff --exit-code ba4cf8fefcda115d43c4b7fca82989f5cf6c5487 -- src-tauri/ui/package.json src-tauri/ui/package-lock.json .github docs DOX.md
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261130-gui-orphan-guard-and-pipe-acls
-- Baseline commit: 51dd1f012e562da5c62817fd45b58495072c06ee
-- Starting upstream at start: origin/main@51dd1f012e562da5c62817fd45b58495072c06ee
+- Work branch: goal/20261130-tauri-cli-from-npm
+- Baseline commit: c484300abcfa5e870a849130a2b3a418e7dadbf3
+- Starting upstream at start: origin/main@c484300abcfa5e870a849130a2b3a418e7dadbf3
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — macOS fork watchdog for the main ssh and kill-the-parent tests
-- [done] phase-0002 — Windows owner-only DACLs and the Job Object kill test, compile-checked from macOS
-- [done] phase-0003 — Run and fix on Windows
+- [done] phase-0001 — Pin @tauri-apps/cli 2.12.6 as a UI dev dependency
+- [done] phase-0002 — Build release bundles with the npm Tauri CLI; update the runbook and DOX
 
 ## Handoff
 - Current position: completed
 - Next role: planner
 - Next action: none
-- Last verified evidence: on the Windows host, `conduit-openssh` clippy and tests passed, the Job Object kill test passed 5 times, and the pipe, runtime dir and file DACLs read back owner-only for the `whoami /user` SID, with no code changes (2026-11-30)
+- Last verified evidence: Gate D Full verification exit 0, 2026-11-30
 - Blockers: none
 
 ## Review
 - Reviewed by: planner (Claude Fable 5), 2026-11-30
-- Verification result: Full verification passed on macOS (GUI gate exit 0, 667 Rust tests passed, Windows clippy for conduit-openssh clean). PR #1 CI green on ubuntu-22.04, macos-latest, windows-latest after fix-up d8548c1. Windows host (phase-0003, plain local account): conduit-openssh clippy and 45 lib tests passed, kill test 5/5, pipe, runtime dir and file DACLs owner-only for the `whoami /user` SID.
-- Diff reviewed: 51dd1f0..HEAD, read in full; 13 paths, all inside a phase's Scope; 12 commits, all with the Goal-ID trailer, no merges or foreign commits
-- Findings: no code findings. One CI round trip, already fixed in phase-0002 sub-task 6 (DACL tests compared SIDs as text; the CI runner prints as the alias `LA`). `current_user_sid()` runs once per pipe instance, a cheap token query per accepted agent connection, accepted as is.
+- Verification result: Full verification exit 0: workspace clippy clean, 667 Rust tests passed, PURE_RUST_CRYPTO_OK, RELEASE_CONFIG_OK, tray check and IPC fixture tests passed, npm ci + check + 103 UI tests + build passed with src-tauri/ui/dist unchanged, actionlint clean (known windows-11-arm label and pre-existing SC2086 ignored), files identical to ba4cf8f
+- Diff reviewed: c484300..HEAD, read in full; 5 non-ledger paths (release.yml, DOX.md, docs/RELEASING.md, src-tauri/ui/package.json, src-tauri/ui/package-lock.json), all inside a phase's Scope; every commit carries the Goal-ID; no merges or foreign commits
+- Findings: none. Both phases came back with complete evidence and correct commits. The release workflow itself only runs on a v* tag, so its first real run is the next GUI release; validate-release-config.py and actionlint cover its shape
 
 ## Log
-- created ledger with 3 phases. Survey: Windows already guards both `ssh` processes with per-child Job Objects (`orphan::JobGuard`) and macOS guards only the hop-proxy's inner `ssh` (`watch_parent` in `conduit-worker`); the main `ssh` is unguarded on macOS. `docs/OPTIMIZATION.md` in the workspace described this wrongly and is corrected after this goal
-- 2026-11-30: user approved the plan, the goal branch, and pushing plus a draft PR after phase-0002 (Gates A–C)
-- began phase-0001 (planner)
-- closed phase-0001 (macOS watchdog for the main ssh; kill test passes on macOS and Linux, fails without the guard)
-- began phase-0002 (planner)
-- closed phase-0002 (owner-only Windows DACLs and the Job Object kill test; compile-checked for x86_64-pc-windows-gnu)
-- delegated phase-0003 to a Windows-host executor
-- phase-0003 taken back before it started; phase-0002 reopened: Windows CI showed correct DACLs, but the tests compared SIDs as text and the runner account prints as the alias `LA`
-- closed phase-0002 again after the fix-up; PR #1 CI green on all platforms
-- re-delegated phase-0003 to the Windows-host executor
-- began phase-0003 (executor, Windows host)
-- closed phase-0003 (every Verify command passed on Windows; no fix-up needed)
-- planner fetched phase-0003 (0bf7ac4, 4072bde), checked its Evidence, ran Gate D: passed; awaiting acceptance
-- 2026-11-30: user accepted; the branch was published for handoff (PR #1), so it is kept as is and integrated with a squash merge into main
+- created ledger with 2 phases. Roadmap follow-up F-11 (workspace `docs/OPTIMIZATION.md`). `taiki-e/install-action` was rejected: it has no `tauri-cli` manifest, and Tauri's binstall metadata expects a `.tgz` for `aarch64-apple-darwin` while the release ships a `.zip`, so `macos-latest` would silently compile from source. The npm CLI is the same Rust CLI, prebuilt per platform, with lockfile integrity hashes. It is run by path (`src-tauri/ui/node_modules/.bin/tauri`) from the repository root, because `npm run` would change the working directory to `src-tauri/ui`. The two actionlint SC2086 findings in `release.yml` (lines with `$RUST_TARGETS` and `$STAGE_ARGS`) are intentional word splitting already on `main`, hence `-ignore SC2086`
+- 2026-11-30: user approved the plan, the goal branch, execution, and a local squash merge into main after a clean Gate D, with no push (Gates A–C)
+- delegated phase-0001 to opencode (Nemotron) in herdr, with prepared commit message files
+- 2026-11-30: executor completed phase-0001; all 4 sub-tasks done; Verify passed; committed as goal-ledger(done): phase-0001
+- planner reviewed phase-0001: Verify re-run passed (lockfile identical to ba4cf8f, `tauri-cli 2.12.6`, dist unchanged)
+- delegated phase-0002 to the same opencode (Nemotron) session
+- 2026-11-30: executor completed phase-0002; all 5 sub-tasks done; Verify passed; committed as goal-ledger(done): phase-0002
+- closed phase-0002 (executor); planner re-ran its Verify as part of the Full verification
+- planner ran Gate D: passed
+- 2026-11-30: accepted under the user's up-front approval; squash-merged into main as one commit, goal branch deleted, nothing pushed
