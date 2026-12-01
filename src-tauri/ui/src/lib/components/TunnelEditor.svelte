@@ -545,5 +545,7 @@
     flex-wrap: wrap;
     gap: 0.5rem;
     margin: 0;
+    padding-left: 0;
+    list-style: none;
   }
 </style>
