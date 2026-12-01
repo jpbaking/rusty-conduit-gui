@@ -226,6 +226,7 @@ export const api = {
   listProxies: () => call("list_proxies"),
   upsertProxy: (profile: Proxy) => call("upsert_proxy", { profile }),
   deleteProxy: (id: ProxyId) => call("delete_proxy", { id }),
+  reorderProxies: (ids: ProxyId[]) => call("reorder_proxies", { ids }),
   duplicateProxy: (id: ProxyId) => call("duplicate_proxy", { id }),
   startProxy: (id: ProxyId) => call("start_proxy", { id }),
   stopProxy: (id: ProxyId) => call("stop_proxy", { id }),
@@ -266,6 +267,7 @@ export const api = {
   /** Refuses without `force` while Proxies route through the Tunnel, listing them. */
   deleteTunnel: (id: TunnelId, force = false) => call("delete_tunnel", { id, force }),
   duplicateTunnel: (id: TunnelId) => call("duplicate_tunnel", { id }),
+  reorderTunnels: (ids: TunnelId[]) => call("reorder_tunnels", { ids }),
   startTunnel: (id: TunnelId) => call("start_tunnel", { id }),
   stopTunnel: (id: TunnelId) => call("stop_tunnel", { id }),
   restartTunnel: (id: TunnelId) => call("restart_tunnel", { id }),

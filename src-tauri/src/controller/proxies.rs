@@ -226,6 +226,19 @@ impl AppController {
         .await
     }
 
+    /// Saves a new display order. `ids` must list every saved Proxy exactly once.
+    pub async fn reorder_proxies(&self, ids: Vec<ProxyId>) -> Result<(), AppError> {
+        let controller = self.clone();
+        super::run_blocking(move || {
+            controller.mutate_config(|config| {
+                config.proxies =
+                    super::reorder_by_id(std::mem::take(&mut config.proxies), &ids, |p| p.id)?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
     /// Saves a copy of a Proxy, named "<name> (copy)" and not started with the app. Vaulted
     /// passwords and the MITM CA are shared by reference.
     pub async fn duplicate_proxy(&self, id: ProxyId) -> Result<ProxySaveResult, AppError> {
@@ -513,6 +526,33 @@ mod tests {
         let c = controller(&dir);
         assert_eq!(c.list_proxies().unwrap()[0].profile.id, saved.profile.id);
         assert_eq!(c.proxies().snapshots().len(), 1, "reopen loads saved Proxies");
+    }
+
+    #[tokio::test]
+    async fn proxies_reorder_saves_the_new_order() {
+        let dir = TempDir::new();
+        let ctl = controller(&dir);
+        let a = ctl.upsert_proxy(proxy("a")).await.unwrap().profile.id;
+        let b = ctl.upsert_proxy(proxy("b")).await.unwrap().profile.id;
+        let c = ctl.upsert_proxy(proxy("c")).await.unwrap().profile.id;
+
+        ctl.reorder_proxies(vec![c, a, b]).await.unwrap();
+        let names = |ctl: &AppController| -> Vec<String> {
+            ctl.list_proxies().unwrap().into_iter().map(|s| s.profile.name).collect()
+        };
+        assert_eq!(names(&ctl), ["c", "a", "b"]);
+
+        drop(ctl);
+        let ctl = controller(&dir);
+        assert_eq!(names(&ctl), ["c", "a", "b"]);
+
+        assert!(matches!(ctl.reorder_proxies(vec![a, b]).await, Err(AppError::Invalid(_))));
+        assert!(matches!(ctl.reorder_proxies(vec![a, a, b]).await, Err(AppError::Invalid(_))));
+        assert!(matches!(
+            ctl.reorder_proxies(vec![a, b, ProxyId::new()]).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert_eq!(names(&ctl), ["c", "a", "b"]);
     }
 
     #[tokio::test]

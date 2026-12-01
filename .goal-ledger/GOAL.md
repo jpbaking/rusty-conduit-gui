@@ -1,53 +1,65 @@
-# GOAL — Prebuilt Tauri CLI from npm in the release workflow (F-11)
+# GOAL — Sidebar and editor UX: start-mode pills, remembered tabs, reorderable lists
 
 ## Goal
-- Goal ID: 20261130-tauri-cli-from-npm
-- Outcome: The release workflow and the local build runbook use the prebuilt Tauri CLI that `npm ci` installs from `@tauri-apps/cli` (pinned exactly to `2.12.6` in `src-tauri/ui/package.json`), instead of compiling `tauri-cli` with `cargo install`.
-- Done when: `src-tauri/ui/package.json`, `src-tauri/ui/package-lock.json`, `.github/workflows/release.yml`, `docs/RELEASING.md`, and `DOX.md` are byte-identical to the planner's pre-verified scratch commit `ba4cf8fefcda115d43c4b7fca82989f5cf6c5487`, `src-tauri/ui/node_modules/.bin/tauri --version` prints `tauri-cli 2.12.6`, and the Full verification command exits 0.
+- Goal ID: 20261201-sidebar-ux
+- Outcome: The Tunnel start-mode pill reads Linked, Manual, or Auto; switching between saved Proxies (or Tunnels) keeps the editor tab the user last chose for that kind; and the user can reorder saved Proxies and Tunnels in the sidebar (drag, Alt+↑/↓, or the right-click menu), with the order saved in `config.json` and followed by the tray.
+- Done when: Full verification exits 0, and a manual check in the running app confirms all three behaviours (listed in phase-0004 `## Verify`).
 - Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0002
+- Last completed phase: phase-0004
 
 ## Execution
 - Execution mode: delegated
-- Planner tier: Claude Fable 5 (plans, pre-verifies every phase in the scratch worktree `/tmp/rcg-f11`, reviews, accepts)
-- Executor tier: opencode with `remote-lm/nvidia-nemotron-3.5-bolt-74b-a9b-24gb` (Nemotron, opencode's default model) in a herdr pane
-- Full verification: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && python3 scripts/check-pure-rust-crypto.py && uv run -q --no-project --with pyyaml python3 scripts/validate-release-config.py && RUSTFLAGS="--cfg conduit_check_tauri_tray" cargo check -p rusty-conduit-gui --tests --features tauri/tray-icon --locked && CONDUIT_IPC_FIXTURES_DIR="$PWD/src-tauri/ui/src/lib" cargo test -p rusty-conduit-gui --lib --locked commands::tests::every_ && (cd src-tauri/ui && npm ci && npm run check && npm test && npm run build) && git diff --exit-code -- src-tauri/ui/dist && docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -ignore 'label "windows-11-arm" is unknown' -ignore SC2086 .github/workflows/*.yml && git diff --exit-code ba4cf8fefcda115d43c4b7fca82989f5cf6c5487 -- src-tauri/ui/package.json src-tauri/ui/package-lock.json .github docs DOX.md
+- Planner tier: Claude Code (Claude Fable 5), this session
+- Executor tier: via the herdr-subagent skill — opencode (configured default, the local 35B model) for phase-0001 and phase-0002; agy `--model gemini-4-neon-medium` for phase-0003 and phase-0004
+- Full verification: cd src-tauri/ui && npm run check && npm test && npm run build && cd ../.. && git diff --exit-code -- src-tauri/ui/dist && cargo clippy -p rusty-conduit-gui --all-targets -- -D warnings && cargo test -p rusty-conduit-gui
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261130-tauri-cli-from-npm
-- Baseline commit: c484300abcfa5e870a849130a2b3a418e7dadbf3
-- Starting upstream at start: origin/main@c484300abcfa5e870a849130a2b3a418e7dadbf3
+- Work branch: goal/20261201-sidebar-ux
+- Baseline commit: ad25580006fc223efb9457385846f36fab14a862
+- Starting upstream at start: origin/main@ad25580006fc223efb9457385846f36fab14a862
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — Pin @tauri-apps/cli 2.12.6 as a UI dev dependency
-- [done] phase-0002 — Build release bundles with the npm Tauri CLI; update the runbook and DOX
+- [done] phase-0001 — Tunnel start-mode pill reads Linked, Manual, or Auto
+- [done] phase-0002 — Editors reopen on the tab last chosen for that kind
+- [done] phase-0003 — Backend: reorder_proxies and reorder_tunnels commands; tray follows saved order
+- [done] phase-0004 — Sidebar: reorder saved Proxies and Tunnels
 
 ## Handoff
 - Current position: completed
 - Next role: planner
 - Next action: none
-- Last verified evidence: Gate D Full verification exit 0, 2026-11-30
+- Last verified evidence: Full verification exited 0 (svelte-check 0/0, npm test 104 pass, build with dist unchanged, clippy -D warnings clean, cargo test -p rusty-conduit-gui 173+6 pass)
 - Blockers: none
 
 ## Review
-- Reviewed by: planner (Claude Fable 5), 2026-11-30
-- Verification result: Full verification exit 0: workspace clippy clean, 667 Rust tests passed, PURE_RUST_CRYPTO_OK, RELEASE_CONFIG_OK, tray check and IPC fixture tests passed, npm ci + check + 103 UI tests + build passed with src-tauri/ui/dist unchanged, actionlint clean (known windows-11-arm label and pre-existing SC2086 ignored), files identical to ba4cf8f
-- Diff reviewed: c484300..HEAD, read in full; 5 non-ledger paths (release.yml, DOX.md, docs/RELEASING.md, src-tauri/ui/package.json, src-tauri/ui/package-lock.json), all inside a phase's Scope; every commit carries the Goal-ID; no merges or foreign commits
-- Findings: none. Both phases came back with complete evidence and correct commits. The release workflow itself only runs on a v* tag, so its first real run is the next GUI release; validate-release-config.py and actionlint cover its shape
+- Reviewed by: Claude Code (Claude Fable 5), planner
+- Verification result: pass — Full verification exited 0; manual in-app checks (phase-0004 ## Verify) not yet run, left to the user
+- Diff reviewed: ad25580006fc223efb9457385846f36fab14a862..HEAD, source read in full per phase (dist is generated and verified by rebuild); all changed paths inside phase scopes; 14 commits, all with Goal-ID
+- Findings: none blocking. Nit: after Escape cancels a drag, if the pointer is then released somewhere that produces no click, the next real click on a sidebar row is swallowed once (Sidebar.svelte endDrag/onRowClick)
 
 ## Log
-- created ledger with 2 phases. Roadmap follow-up F-11 (workspace `docs/OPTIMIZATION.md`). `taiki-e/install-action` was rejected: it has no `tauri-cli` manifest, and Tauri's binstall metadata expects a `.tgz` for `aarch64-apple-darwin` while the release ships a `.zip`, so `macos-latest` would silently compile from source. The npm CLI is the same Rust CLI, prebuilt per platform, with lockfile integrity hashes. It is run by path (`src-tauri/ui/node_modules/.bin/tauri`) from the repository root, because `npm run` would change the working directory to `src-tauri/ui`. The two actionlint SC2086 findings in `release.yml` (lines with `$RUST_TARGETS` and `$STAGE_ARGS`) are intentional word splitting already on `main`, hence `-ignore SC2086`
-- 2026-11-30: user approved the plan, the goal branch, execution, and a local squash merge into main after a clean Gate D, with no push (Gates A–C)
-- delegated phase-0001 to opencode (Nemotron) in herdr, with prepared commit message files
-- 2026-11-30: executor completed phase-0001; all 4 sub-tasks done; Verify passed; committed as goal-ledger(done): phase-0001
-- planner reviewed phase-0001: Verify re-run passed (lockfile identical to ba4cf8f, `tauri-cli 2.12.6`, dist unchanged)
-- delegated phase-0002 to the same opencode (Nemotron) session
-- 2026-11-30: executor completed phase-0002; all 5 sub-tasks done; Verify passed; committed as goal-ledger(done): phase-0002
-- closed phase-0002 (executor); planner re-ran its Verify as part of the Full verification
-- planner ran Gate D: passed
-- 2026-11-30: accepted under the user's up-front approval; squash-merged into main as one commit, goal branch deleted, nothing pushed
+- created ledger with 4 phases
+- planner finding: sidebar order is the order of `AppConfig.proxies` / `AppConfig.tunnels` in `config.json` (`list_proxies` / `list_tunnels` return it unsorted). Reordering permutes those Vecs; no new field is needed.
+- planner finding (backend impact of order): Start All (`start_all_v2`) starts items in saved order, which only matters if two enabled items clash on a port (saving already flags conflicts); autostart sorts by name and is unaffected; runtime snapshots sort by name and are unaffected; TOML/backup export follows saved order. The tray currently sorts by name (`src-tauri/src/tray_bridge.rs:98`, `:120`).
+- planner decision: remembered tabs are per kind (one for Proxies, one for Tunnels), kept for the window session only, recorded only when the user picks a tab; a new unsaved item opens on the default tab.
+- user approved the goal (Gate A), the isolated branch (Gate B), and execution (Gate C) on 2026-12-01; user chose that the tray follows the saved sidebar order
+- Gate B: branch goal/20261201-sidebar-ux created from main at baseline ad25580006fc223efb9457385846f36fab14a862; previous completed ledger (20261127-airswitch-routing-ux) replaced, recoverable from Git history
+- delegated phase-0001 to opencode (default model) via herdr-subagent
+- phase-0001 done: sidebar renders Linked/Manual/Auto pill; editor header reads "Auto"; svelte-check 0/0, test 104 pass, build succeeds; Verify block passed
+- planner reviewed phase-0001: diff bb124aa..cdb7a97 matches the plan; re-ran npm run check (0/0), npm test (104 pass), npm run build with dist unchanged; accepted
+- delegated phase-0002 to opencode (default model) via herdr-subagent
+- phase-0002 done: remembered editor tab per kind added to store (`lastProxyTab`, `lastTunnelTab`), ProxyEditor/TunnelEditor seed `activeTab` from it and record on user pick via `pickTab`; Verify block passed (grep counts 1/1/2/3, svelte-check 0/0, npm test 104 pass, vite build succeeded); committed source + regenerated dist on branch goal/20261201-sidebar-ux
+- planner reviewed phase-0002: diff e982ea4..5ba0ca2 matches snippets A-C; re-ran npm run check (0/0), npm test (104 pass), npm run build with dist unchanged; accepted
+- delegated phase-0003 to agy --model gemini-4-neon-medium via herdr-subagent
+- phase-0003 done: added `reorder_by_id`, `reorder_proxies`/`reorder_tunnels` controller methods + tests + IPC commands + UI client/mock support, removed name sorting in `tray_bridge.rs`, updated DOX.md/src-tauri/DOX.md; Verify block passed (clippy clean, cargo test 173+6 pass, svelte-check 0/0, npm test 104 pass, tray_bridge sort_by = 0)
+- planner reviewed phase-0003: diff a8dfecb..2b75fb5 read in full, matches plan; re-ran clippy -D warnings (clean), cargo test -p rusty-conduit-gui (173+6 pass, both reorder tests and tray test ran), npm run check (0/0), npm test (104 pass); confirmed reorder bumps the config revision the tray loop watches; accepted
+- delegated phase-0004 to agy --model gemini-4-neon-medium via herdr-subagent
+- phase-0004 done: added optimistic `reorderProxies`/`reorderTunnels` to `stores.svelte.ts`, sidebar Move up/Move down menu items, Alt+↑/↓ keyboard reordering with focus restore, pointer drag reordering with drop indicator and post-drag click swallow, `role="status"` announcements, updated `src-tauri/ui/DOX.md`, rebuilt `src-tauri/ui/dist/`; Verify block passed (svelte-check 0/0, npm test 104 pass, vite build succeeded, grep checks pass)
+- planner reviewed phase-0004: diff b8267d6..b827dfa read in full; checks re-run; accepted
+- Gate D passed (automated); Goal status awaiting-acceptance
+- user ran the manual checks in the app (including order persistence across restart) and accepted the result on 2026-12-01; squash checks passed; squashed 15 goal commits into one commit on top of the baseline

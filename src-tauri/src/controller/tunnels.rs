@@ -256,6 +256,19 @@ impl AppController {
         Ok(DeleteResult { deleted: true, used_by, usage })
     }
 
+    /// Saves a new display order. `ids` must list every saved Tunnel exactly once.
+    pub async fn reorder_tunnels(&self, ids: Vec<TunnelId>) -> Result<(), AppError> {
+        let controller = self.clone();
+        super::run_blocking(move || {
+            controller.mutate_config(|config| {
+                config.tunnels =
+                    super::reorder_by_id(std::mem::take(&mut config.tunnels), &ids, |t| t.id)?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
     /// Removes the host-key pins of `hops` that no saved Tunnel still uses.
     fn forget_orphaned_pins(&self, hops: &[HopEntry], remaining: &AppConfig) -> Result<(), AppError> {
         let in_use: HashSet<&str> = remaining
@@ -457,6 +470,33 @@ pub(crate) mod tests {
             }],
             ..Proxy::default()
         }
+    }
+
+    #[tokio::test]
+    async fn tunnels_reorder_saves_the_new_order() {
+        let dir = TempDir::new();
+        let ctl = controller(&dir);
+        let a = ctl.upsert_tunnel(tunnel("a", 22)).unwrap().id;
+        let b = ctl.upsert_tunnel(tunnel("b", 22)).unwrap().id;
+        let c = ctl.upsert_tunnel(tunnel("c", 22)).unwrap().id;
+
+        ctl.reorder_tunnels(vec![c, a, b]).await.unwrap();
+        let names = |ctl: &AppController| -> Vec<String> {
+            ctl.list_tunnels().unwrap().into_iter().map(|s| s.profile.name).collect()
+        };
+        assert_eq!(names(&ctl), ["c", "a", "b"]);
+
+        drop(ctl);
+        let ctl = controller(&dir);
+        assert_eq!(names(&ctl), ["c", "a", "b"]);
+
+        assert!(matches!(ctl.reorder_tunnels(vec![a, b]).await, Err(AppError::Invalid(_))));
+        assert!(matches!(ctl.reorder_tunnels(vec![a, a, b]).await, Err(AppError::Invalid(_))));
+        assert!(matches!(
+            ctl.reorder_tunnels(vec![a, b, TunnelId::new()]).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert_eq!(names(&ctl), ["c", "a", "b"]);
     }
 
     #[tokio::test]

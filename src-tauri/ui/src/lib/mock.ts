@@ -400,6 +400,22 @@ function findTunnel(args?: Record<string, unknown>): TunnelView {
   return tunnel;
 }
 
+function reorderById<T extends { profile: { id: string } }>(items: T[], rawIds: unknown): T[] {
+  const err = () => new Error("the new order must list every saved item exactly once");
+  if (!Array.isArray(rawIds) || rawIds.length !== items.length) throw err();
+  const byId = new Map(items.map((item) => [item.profile.id, item]));
+  const seen = new Set<string>();
+  const ordered: T[] = [];
+  for (const id of rawIds) {
+    if (typeof id !== "string" || seen.has(id)) throw err();
+    const item = byId.get(id);
+    if (!item) throw err();
+    seen.add(id);
+    ordered.push(item);
+  }
+  return ordered;
+}
+
 function saveProxy(p: Proxy, isNew: boolean): ProxySaveResult {
   const saved = structuredClone(p);
   if (isNew || saved.id === NIL) saved.id = crypto.randomUUID();
@@ -626,6 +642,9 @@ function dispatchV2(command: string, args?: Record<string, unknown>): unknown {
       proxies = proxies.filter((p) => p.profile.id !== args?.id);
       refreshTunnelUsage();
       return null;
+    case "reorder_proxies":
+      proxies = reorderById(proxies, args?.ids);
+      return null;
     case "start_proxy":
     case "restart_proxy": {
       const p = findProxy(args);
@@ -711,6 +730,9 @@ function dispatchV2(command: string, args?: Record<string, unknown>): unknown {
       tunnels = tunnels.filter((v) => v.profile.id !== args?.id);
       return { deleted: true, used_by: t.used_by.length, usage: { ...NO_USAGE, proxies: t.used_by } } satisfies DeleteResult;
     }
+    case "reorder_tunnels":
+      tunnels = reorderById(tunnels, args?.ids);
+      return null;
     case "start_tunnel":
     case "restart_tunnel":
     case "approve_tunnel_host_key": {

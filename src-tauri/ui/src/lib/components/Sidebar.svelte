@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { isActive, statusOf } from "../format";
+  import { reorderList } from "../routingRows";
   import { NEW_SESSION_ID, store, type NavView } from "../stores.svelte";
   import type { ProxyView, TunnelView, Usage } from "../types";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
@@ -53,9 +54,141 @@
   /** The item to delete, with the Proxies the user was shown for a Tunnel. */
   let confirming = $state<{ target: Target; usage: Usage | null } | null>(null);
   let deleting = $state(false);
+  let announcement = $state("");
+  let proxyList = $state<HTMLUListElement | null>(null);
+  let tunnelList = $state<HTMLUListElement | null>(null);
+
+  interface DragState {
+    kind: "proxy" | "tunnel";
+    from: number;
+    over: number;
+    startY: number;
+    pointerId: number;
+    element: HTMLElement;
+    active: boolean;
+  }
+
+  let drag = $state<DragState | null>(null);
+  let swallowNextClick = false;
 
   const hasDraft = (kind: Target["kind"], id: string) =>
     kind === "proxy" ? id in store.proxyDrafts : id in store.tunnelDrafts;
+
+  function move(kind: "proxy" | "tunnel", from: number, to: number) {
+    const list = kind === "proxy" ? store.proxies : store.tunnels;
+    if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return;
+    const item = list[from];
+    if (!item) return;
+    const nextIds = reorderList(
+      list.map((v) => v.profile.id),
+      from,
+      to,
+    );
+    announcement = `Moved ${item.profile.name} to position ${to + 1}.`;
+    if (kind === "proxy") void store.reorderProxies(nextIds);
+    else void store.reorderTunnels(nextIds);
+  }
+
+  async function moveByKey(kind: "proxy" | "tunnel", id: string, delta: -1 | 1) {
+    if (query) return;
+    const list = kind === "proxy" ? store.proxies : store.tunnels;
+    const index = list.findIndex((v) => v.profile.id === id);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= list.length) return;
+    move(kind, index, target);
+    await tick();
+    const container = kind === "proxy" ? proxyList : tunnelList;
+    container?.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(id)}"]`)?.focus();
+  }
+
+  function onRowKeydown(event: KeyboardEvent, kind: "proxy" | "tunnel", id: string) {
+    if (!event.altKey || query) return;
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      void moveByKey(kind, id, -1);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      void moveByKey(kind, id, 1);
+    }
+  }
+
+  function startDrag(event: PointerEvent, kind: "proxy" | "tunnel", index: number) {
+    swallowNextClick = false;
+    if (event.button !== 0 || query) return;
+    const list = kind === "proxy" ? store.proxies : store.tunnels;
+    if (list.length < 2) return;
+    const element = event.currentTarget as HTMLElement;
+    drag = {
+      kind,
+      from: index,
+      over: index,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+      element,
+      active: false,
+    };
+    element.setPointerCapture(event.pointerId);
+  }
+
+  function onDragMove(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!drag.active) {
+      if (Math.abs(event.clientY - drag.startY) <= 5) return;
+      drag.active = true;
+    }
+    const container = drag.kind === "proxy" ? proxyList : tunnelList;
+    if (!container) return;
+    let best = Infinity;
+    let bestIdx = drag.over;
+    container.querySelectorAll<HTMLElement>("button[data-index]").forEach((row) => {
+      const idx = Number(row.dataset.index);
+      const box = row.getBoundingClientRect();
+      const distance = Math.abs(event.clientY - (box.top + box.height / 2));
+      if (distance < best) {
+        best = distance;
+        bestIdx = idx;
+      }
+    });
+    drag.over = bestIdx;
+  }
+
+  function endDrag(commit: boolean, fromEscape = false) {
+    const current = drag;
+    if (!current) return;
+    drag = null;
+    if (current.element.hasPointerCapture(current.pointerId)) {
+      current.element.releasePointerCapture(current.pointerId);
+    }
+    if (current.active) {
+      swallowNextClick = true;
+      if (!fromEscape) {
+        setTimeout(() => {
+          swallowNextClick = false;
+        }, 0);
+      }
+    }
+    if (commit && current.active && current.from !== current.over) {
+      move(current.kind, current.from, current.over);
+    }
+  }
+
+  function onRowClick(event: MouseEvent, select: () => void) {
+    if (swallowNextClick) {
+      swallowNextClick = false;
+      if (event.detail > 0) {
+        event.preventDefault();
+        return;
+      }
+    }
+    select();
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && drag) {
+      event.preventDefault();
+      endDrag(false, true);
+    }
+  }
 
   const menuItems = $derived.by<MenuItem[]>(() => {
     const open = menu;
@@ -67,7 +200,24 @@
     const id = target.view.profile.id;
     const enabled = target.view.profile.enabled;
     const proxy = target.kind === "proxy";
+    const list = proxy ? store.proxies : store.tunnels;
+    const index = list.findIndex((v) => v.profile.id === id);
+    const filtered = query.length > 0;
+    const canMoveUp = !filtered && index > 0;
+    const canMoveDown = !filtered && index >= 0 && index < list.length - 1;
     return [
+      {
+        label: "Move up",
+        disabled: !canMoveUp,
+        title: filtered ? "Clear the search to reorder" : undefined,
+        onSelect: () => move(target.kind, index, index - 1),
+      },
+      {
+        label: "Move down",
+        disabled: !canMoveDown,
+        title: filtered ? "Clear the search to reorder" : undefined,
+        onSelect: () => move(target.kind, index, index + 1),
+      },
       {
         label: "Duplicate",
         title: hasDraft(target.kind, id) ? "Copies the saved settings, not unsaved changes" : undefined,
@@ -138,6 +288,8 @@
     store.view === item.view || (item.also ?? []).includes(store.view);
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
 <aside class="sidebar">
   <div class="brand">Rusty Conduit GUI</div>
 
@@ -153,7 +305,7 @@
           <button class="primary small" onclick={onNewProxy}>+ New Proxy</button>
         </span>
       </div>
-      <ul class="session-list" aria-label="Proxies">
+      <ul class="session-list" aria-label="Proxies" bind:this={proxyList}>
         {#if unsavedProxy}
           <li>
             <button
@@ -169,17 +321,30 @@
             </button>
           </li>
         {/if}
-        {#each proxies as proxy (proxy.profile.id)}
+        {#each proxies as proxy, index (proxy.profile.id)}
           {@const status = proxyStatusOf(proxy.snapshot.state)}
           {@const mode = proxyMode(proxy)}
+          {@const isDragging = drag?.active && drag.kind === "proxy" && drag.from === index}
+          {@const dropBefore = drag?.active && drag.kind === "proxy" && drag.over === index && drag.from > index}
+          {@const dropAfter = drag?.active && drag.kind === "proxy" && drag.over === index && drag.from < index}
           <li>
             <button
               class="session-row"
               class:active={store.selectedProxyId === proxy.profile.id && store.view === "proxy"}
               class:disabled-session={!proxy.profile.enabled}
+              class:dragging={isDragging}
+              class:drop-before={dropBefore}
+              class:drop-after={dropAfter}
+              data-id={proxy.profile.id}
+              data-index={index}
               title={proxy.profile.enabled ? status.label : `${status.label}. Disabled: not included in Start All.`}
               aria-haspopup="menu"
-              onclick={() => store.selectProxy(proxy.profile.id)}
+              onclick={(e) => onRowClick(e, () => store.selectProxy(proxy.profile.id))}
+              onpointerdown={(e) => startDrag(e, "proxy", index)}
+              onpointermove={onDragMove}
+              onpointerup={() => endDrag(true)}
+              onpointercancel={() => endDrag(false)}
+              onkeydown={(e) => onRowKeydown(e, "proxy", proxy.profile.id)}
               oncontextmenu={(e) => openMenu(e, { kind: "proxy", view: proxy })}
             >
               <span class="glyph {status.tone}" aria-hidden="true">{status.glyph}</span>
@@ -206,7 +371,7 @@
         <h2 id="sidebar-tunnels">Tunnels</h2>
         <button class="small" onclick={() => store.newTunnel()}>+ New Tunnel</button>
       </div>
-      <ul class="session-list" aria-label="Tunnels">
+      <ul class="session-list" aria-label="Tunnels" bind:this={tunnelList}>
         {#if unsavedTunnel}
           <li>
             <button
@@ -222,24 +387,35 @@
             </button>
           </li>
         {/if}
-        {#each tunnels as tunnel (tunnel.profile.id)}
+        {#each tunnels as tunnel, index (tunnel.profile.id)}
           {@const status = statusOf(tunnel.snapshot.state)}
-          {@const linked = tunnel.profile.start_mode === "linked"}
+          {@const startMode = tunnel.profile.start_mode === "linked" ? "Linked" : tunnel.profile.start_mode.manual.autostart ? "Auto" : "Manual"}
+          {@const isDragging = drag?.active && drag.kind === "tunnel" && drag.from === index}
+          {@const dropBefore = drag?.active && drag.kind === "tunnel" && drag.over === index && drag.from > index}
+          {@const dropAfter = drag?.active && drag.kind === "tunnel" && drag.over === index && drag.from < index}
           <li>
             <button
               class="session-row"
               class:active={store.selectedTunnelId === tunnel.profile.id && store.view === "tunnel"}
               class:disabled-session={!tunnel.profile.enabled}
+              class:dragging={isDragging}
+              class:drop-before={dropBefore}
+              class:drop-after={dropAfter}
+              data-id={tunnel.profile.id}
+              data-index={index}
               title={tunnel.profile.enabled ? status.label : `${status.label}. Disabled: not included in Start All.`}
               aria-haspopup="menu"
-              onclick={() => store.selectTunnel(tunnel.profile.id)}
+              onclick={(e) => onRowClick(e, () => store.selectTunnel(tunnel.profile.id))}
+              onpointerdown={(e) => startDrag(e, "tunnel", index)}
+              onpointermove={onDragMove}
+              onpointerup={() => endDrag(true)}
+              onpointercancel={() => endDrag(false)}
+              onkeydown={(e) => onRowKeydown(e, "tunnel", tunnel.profile.id)}
               oncontextmenu={(e) => openMenu(e, { kind: "tunnel", view: tunnel })}
             >
               <span class="glyph {status.tone}" aria-hidden="true">{status.glyph}</span>
               <span class="session-name">{tunnel.profile.name}</span>
-              <span class="mode-pill" title={linked ? "Runs while a Proxy uses it" : "Started by hand"}>
-                {linked ? "Linked" : "Manual"}
-              </span>
+              <span class="mode-pill" title={startMode === "Linked" ? "Runs while a Proxy uses it" : startMode === "Auto" ? "Starts with the app" : "Started by hand"}>{startMode}</span>
               {#if !tunnel.profile.enabled}<span class="session-tag">disabled</span>{/if}
               <span class="sr-only">{status.label}{tunnel.profile.enabled ? "" : ", disabled"}</span>
             </button>
@@ -252,6 +428,8 @@
       </ul>
     </section>
   </div>
+
+  <p class="sr-only" role="status">{announcement}</p>
 
   <nav aria-label="Main" class="bottom-nav">
     {#each NAV as item (item.view)}
@@ -367,6 +545,17 @@
   .mode-pill.override {
     border-color: currentColor;
     color: var(--warn, inherit);
+  }
+  .session-row.dragging {
+    opacity: 0.45;
+    cursor: grabbing;
+    user-select: none;
+  }
+  .session-row.drop-before {
+    box-shadow: inset 0 2px 0 0 var(--accent);
+  }
+  .session-row.drop-after {
+    box-shadow: inset 0 -2px 0 0 var(--accent);
   }
   .bottom-nav {
     border-top: 1px solid var(--border);

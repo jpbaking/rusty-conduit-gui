@@ -238,6 +238,10 @@ class AppStore {
   // v2 selection and drafts. A new Proxy or Tunnel is keyed by `NEW_SESSION_ID` until saved.
   selectedProxyId = $state<ProxyId | null>(null);
   selectedTunnelId = $state<TunnelId | null>(null);
+  /** The Proxy editor tab the user last picked (an index into ProxyEditor's TABS). In memory only. */
+  lastProxyTab = $state(0);
+  /** The Tunnel editor tab id the user last picked. In memory only. */
+  lastTunnelTab = $state("connection");
   proxyDrafts = $state.raw<Record<ProxyId, Proxy>>({});
   tunnelDrafts = $state.raw<Record<TunnelId, Tunnel>>({});
   savingProxy = $state(false);
@@ -1109,6 +1113,40 @@ class AppStore {
       await this.refreshV2();
     } catch (error) {
       this.notice = errorMessage(error);
+    }
+  }
+
+  async reorderProxies(ids: ProxyId[]): Promise<void> {
+    const byId = new Map(this.proxies.map((p) => [p.profile.id, p]));
+    const reordered: ProxyView[] = [];
+    for (const id of ids) {
+      const view = byId.get(id);
+      if (!view) return;
+      reordered.push(view);
+    }
+    this.proxies = reordered;
+    try {
+      await api.reorderProxies(ids);
+    } catch (error) {
+      this.notice = errorMessage(error);
+      await this.refreshV2();
+    }
+  }
+
+  async reorderTunnels(ids: TunnelId[]): Promise<void> {
+    const byId = new Map(this.tunnels.map((t) => [t.profile.id, t]));
+    const reordered: TunnelView[] = [];
+    for (const id of ids) {
+      const view = byId.get(id);
+      if (!view) return;
+      reordered.push(view);
+    }
+    this.tunnels = reordered;
+    try {
+      await api.reorderTunnels(ids);
+    } catch (error) {
+      this.notice = errorMessage(error);
+      await this.refreshV2();
     }
   }
 

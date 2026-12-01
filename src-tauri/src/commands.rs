@@ -307,6 +307,11 @@ pub async fn delete_proxy(c: Ctl<'_>, id: ProxyId) -> CmdResult<()> {
 }
 
 #[tauri::command]
+pub async fn reorder_proxies(c: Ctl<'_>, ids: Vec<ProxyId>) -> CmdResult<()> {
+    c.reorder_proxies(ids).await
+}
+
+#[tauri::command]
 pub async fn duplicate_proxy(c: Ctl<'_>, id: ProxyId) -> CmdResult<ProxySaveResult> {
     c.duplicate_proxy(id).await
 }
@@ -433,6 +438,11 @@ pub async fn delete_tunnel(c: Ctl<'_>, id: TunnelId, force: Option<bool>) -> Cmd
 #[tauri::command]
 pub async fn duplicate_tunnel(c: Ctl<'_>, id: TunnelId) -> CmdResult<Tunnel> {
     blocking(&c, move |c| c.duplicate_tunnel(id)).await
+}
+
+#[tauri::command]
+pub async fn reorder_tunnels(c: Ctl<'_>, ids: Vec<TunnelId>) -> CmdResult<()> {
+    c.reorder_tunnels(ids).await
 }
 
 #[tauri::command]
@@ -700,6 +710,7 @@ macro_rules! ipc_handler {
             $crate::commands::upsert_proxy,
             $crate::commands::delete_proxy,
             $crate::commands::duplicate_proxy,
+            $crate::commands::reorder_proxies,
             $crate::commands::start_proxy,
             $crate::commands::stop_proxy,
             $crate::commands::restart_proxy,
@@ -717,6 +728,7 @@ macro_rules! ipc_handler {
             $crate::commands::upsert_tunnel,
             $crate::commands::delete_tunnel,
             $crate::commands::duplicate_tunnel,
+            $crate::commands::reorder_tunnels,
             $crate::commands::start_tunnel,
             $crate::commands::stop_tunnel,
             $crate::commands::restart_tunnel,
@@ -806,10 +818,12 @@ mod tests {
     /// Every v2 (Tunnels, Proxies, Profile Library) command, exercised by its own test.
     const V2_COMMANDS: &[&str] = &[
         "set_upstream_password", "list_proxies", "upsert_proxy", "delete_proxy", "duplicate_proxy",
+        "reorder_proxies",
         "start_proxy", "stop_proxy", "restart_proxy", "set_proxy_override", "get_proxy_logs",
         "clear_proxy_logs", "get_proxy_access_records", "test_route", "test_upstream",
         "check_proxy_port_conflicts", "list_profile_library", "upsert_library_profile",
         "delete_library_profile", "list_tunnels", "upsert_tunnel", "delete_tunnel", "duplicate_tunnel",
+        "reorder_tunnels",
         "start_tunnel", "stop_tunnel", "restart_tunnel", "get_tunnel_logs", "clear_tunnel_logs",
         "approve_tunnel_host_key", "reject_tunnel_host_key", "test_tunnel_chain", "start_all_v2",
         "stop_all_v2",
@@ -1276,7 +1290,10 @@ mod tests {
         let tunnel_id: TunnelId = serde_json::from_value(saved["id"].clone()).unwrap();
         let copy = ipc.ok("duplicate_tunnel", json!({ "id": tunnel_id }));
         assert_eq!(copy["name"], "bastion (copy)");
-        assert_eq!(ipc.ok("list_tunnels", json!({})).as_array().unwrap().len(), 2);
+        ipc.ok("reorder_tunnels", json!({ "ids": [copy["id"], tunnel_id] }));
+        let listed = ipc.ok("list_tunnels", json!({}));
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert_eq!(listed[0]["profile"]["id"], copy["id"]);
         ipc.ok("start_tunnel", json!({ "id": tunnel_id }));
         ipc.ok("restart_tunnel", json!({ "id": tunnel_id }));
         ipc.ok("stop_tunnel", json!({ "id": tunnel_id }));
@@ -1327,7 +1344,11 @@ mod tests {
         let draft = saved["profile"].clone();
         let copy = ipc.ok("duplicate_proxy", json!({ "id": proxy_id }));
         assert_eq!(copy["profile"]["autostart"], false);
-        assert_eq!(ipc.ok("list_proxies", json!({})).as_array().unwrap().len(), 2);
+        ipc.ok("reorder_proxies", json!({ "ids": [copy["profile"]["id"], proxy_id] }));
+        let listed = ipc.ok("list_proxies", json!({}));
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert_eq!(listed[0]["profile"]["id"], copy["profile"]["id"]);
+        ipc.ok("reorder_proxies", json!({ "ids": [proxy_id, copy["profile"]["id"]] }));
         ipc.ok("start_proxy", json!({ "id": proxy_id }));
         let forced = ipc.ok("set_proxy_override", json!({ "id": proxy_id, "overrideProfile": "direct" }));
         assert_eq!(forced["override_profile"], "direct");

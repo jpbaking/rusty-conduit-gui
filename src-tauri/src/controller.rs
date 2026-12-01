@@ -789,6 +789,28 @@ fn register_stopped_proxy(proxies: &ProxyManager, proxy: Proxy) {
     }
 }
 
+/// Returns `items` in the order of `ids`, which must name every item exactly once.
+pub(crate) fn reorder_by_id<T, I: PartialEq>(
+    items: Vec<T>,
+    ids: &[I],
+    id_of: impl Fn(&T) -> I,
+) -> Result<Vec<T>, AppError> {
+    let invalid = || AppError::Invalid("the new order must list every saved item exactly once".into());
+    if ids.len() != items.len() {
+        return Err(invalid());
+    }
+    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    let mut ordered = Vec::with_capacity(slots.len());
+    for id in ids {
+        let index = slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|item| id_of(item) == *id))
+            .ok_or_else(invalid)?;
+        ordered.extend(slots[index].take());
+    }
+    Ok(ordered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_support::*;

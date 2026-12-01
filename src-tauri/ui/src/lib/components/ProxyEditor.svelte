@@ -128,13 +128,17 @@
     ),
   );
 
-  let activeTab = $state(ROUTING_TAB);
+  let activeTab = $state(store.selectedProxyId === NEW_SESSION_ID ? ROUTING_TAB : store.lastProxyTab);
   let tabButtons = $state<HTMLButtonElement[]>([]);
   const tabId = (index: number) => `${uid}-tab-${index}`;
   const panelId = (index: number) => `${uid}-panel-${index}`;
+  function pickTab(index: number) {
+    activeTab = index;
+    store.lastProxyTab = index;
+  }
 
   async function focusTab(index: number) {
-    activeTab = index;
+    pickTab(index);
     await tick();
     tabButtons[index]?.focus();
   }
@@ -316,7 +320,7 @@
             aria-selected={activeTab === index}
             aria-controls={panelId(index)}
             tabindex={activeTab === index ? 0 : -1}
-            onclick={() => (activeTab = index)}
+            onclick={() => pickTab(index)}
             onkeydown={(e) => onTabKeydown(e, index)}
             title={tab.title}
           >

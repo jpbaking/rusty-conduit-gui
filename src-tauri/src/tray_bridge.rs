@@ -83,7 +83,7 @@ pub fn current_state(controller: &AppController) -> TrayState {
         .filter(|p| matches!(p.snapshot.state, ProxyState::Running { .. }))
         .map(|p| p.profile.id.as_uuid())
         .collect();
-    let mut proxies: Vec<ProxyTrayItem> = proxies
+    let proxies: Vec<ProxyTrayItem> = proxies
         .into_iter()
         .map(|view| ProxyTrayItem {
             id: view.profile.id,
@@ -95,13 +95,12 @@ pub fn current_state(controller: &AppController) -> TrayState {
             profiles: view.profile.profiles.into_iter().map(|p| p.name).collect(),
         })
         .collect();
-    proxies.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.as_uuid().cmp(&b.id.as_uuid())));
 
     let tunnels = controller.list_tunnels().unwrap_or_else(|error| {
         eprintln!("tray could not list tunnels: {error}");
         Vec::new()
     });
-    let mut tunnels: Vec<TunnelTrayItem> = tunnels
+    let tunnels: Vec<TunnelTrayItem> = tunnels
         .into_iter()
         .map(|view| TunnelTrayItem {
             id: view.profile.id,
@@ -117,7 +116,6 @@ pub fn current_state(controller: &AppController) -> TrayState {
                 .collect(),
         })
         .collect();
-    tunnels.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.as_uuid().cmp(&b.id.as_uuid())));
 
     TrayState { proxies, tunnels, vault_locked }
 }
@@ -690,8 +688,8 @@ mod tests {
 
         let model = current_model(&controller);
         let names: Vec<&str> = model.proxies.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["lab", "work"], "sorted by name");
-        assert_eq!(model.proxies[0].label(), "○ lab — Stopped");
+        assert_eq!(names, ["work", "lab"], "in saved order");
+        assert_eq!(model.proxies[0].label(), "○ work — Stopped");
         assert_eq!(model.tunnels[0].label(), "○ bastion — Stopped");
         assert_eq!(model.summary, "0 proxies running · 0 tunnels need attention");
         assert!(model.global_items[0].enabled, "Start All has something to start");

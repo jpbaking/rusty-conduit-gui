@@ -1,52 +1,51 @@
-# phase-0001 — Pin @tauri-apps/cli 2.12.6 as a UI dev dependency
+# phase-0001 — Tunnel start-mode pill reads Linked, Manual, or Auto
 
 - Status: done
 - Owner: executor
 - Depends on: none
-- Goal: Add `"@tauri-apps/cli": "2.12.6"` to `devDependencies` in `src-tauri/ui/package.json`, with the matching `package-lock.json` entries, exactly as the planner pre-verified them.
-- Done when: `git diff --exit-code ba4cf8fefcda115d43c4b7fca82989f5cf6c5487 -- src-tauri/ui/package.json src-tauri/ui/package-lock.json` exits 0 and `src-tauri/ui/node_modules/.bin/tauri --version` prints `tauri-cli 2.12.6`.
-- Pattern to follow: none (the patch is the whole change)
+- Goal: The sidebar pill and the Tunnel editor header both show `Linked`, `Manual`, or `Auto` for a Tunnel's start mode.
+- Done when: `grep -c '"Auto-start"' src-tauri/ui/src/lib/components/TunnelEditor.svelte` prints 0, `grep -c '? "Auto"' src-tauri/ui/src/lib/components/Sidebar.svelte` prints 1, and `## Verify` passes.
+- Pattern to follow: `src-tauri/ui/src/lib/components/TunnelEditor.svelte:201-207` (the `startModeLabel` ternary) — copy its three-way shape into the sidebar.
 
 ## Context
-- The planner ran `npm install --save-dev --save-exact @tauri-apps/cli@2.12.6` in a scratch worktree and saved the result as `/tmp/f12-patches/gui-f11-npm.patch`. Apply that patch; do not run `npm install <package>` yourself, because a fresh resolution could change other lockfile entries.
-- `ba4cf8fefcda115d43c4b7fca82989f5cf6c5487` is the planner's scratch commit; it is in this repository's object database, so `git diff <that sha>` works here.
-- `src-tauri/ui/node_modules/` is gitignored. `npm ci` rewrites it; that is expected.
-- Project root: `/Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-gui`. Your shell may start in the parent folder `rusty-conduit-series`, which has its own completed ledger that you must ignore. Start EVERY shell command with `cd /Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-gui && `. Never run `cargo fmt` in this repository.
-- Never amend a commit. Append new lines at the END of each `## Log`.
+- `TunnelStartMode` is `"linked" | { manual: { autostart: boolean } }` (`src-tauri/ui/src/lib/types.ts:620`). `autostart: true` is what the Keepalive tab calls "Start with the app".
+- Today the sidebar (`Sidebar.svelte:227` and `:240-242`) only distinguishes linked vs not, so an autostart Tunnel shows "Manual". The editor header shows "Auto-start". The decided labels are exactly `Linked`, `Manual`, `Auto`.
+- Decided pill tooltips: Linked → `Runs while a Proxy uses it` (unchanged), Manual → `Started by hand` (unchanged), Auto → `Starts with the app`.
+- Project root: `/Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-gui`. Your shell may start elsewhere. Start EVERY shell command with `cd /Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-gui && `. The parent folder has its own completed ledger; ignore it. Never run `cargo fmt` or `npm install <pkg>`. Never amend a commit.
+- `src-tauri/ui/dist/` is a tracked build output; regenerate it with `npm run build` and commit it with the source change.
 
 ## Scope
-- In: `src-tauri/ui/package.json`, `src-tauri/ui/package-lock.json`
-- Out: `.github/`, `docs/`, `DOX.md` (phase-0002), `src-tauri/ui/dist/`, every Rust file, `Cargo.toml`, `Cargo.lock`
+- In: `src-tauri/ui/src/lib/components/Sidebar.svelte`, `src-tauri/ui/src/lib/components/TunnelEditor.svelte`, `src-tauri/ui/dist/`
+- Out: `src-tauri/ui/src/lib/components/KeepaliveTab.svelte` (its "Start manually" / "Start with the app" option text stays), every Rust file, `crates/conduit-tray/`, `stores.svelte.ts`, `types.ts`, DOX files
 
 ## Sub-tasks
-1. [done] Run `git apply /tmp/f12-patches/gui-f11-npm.patch` — done when: it exits 0 and `git status --porcelain` lists exactly ` M src-tauri/ui/package-lock.json` and ` M src-tauri/ui/package.json` (plus `.goal-ledger/` files).
-2. [done] Run `cd src-tauri/ui && npm ci` — done when: it exits 0.
-3. [done] Run `src-tauri/ui/node_modules/.bin/tauri --version` from the project root — done when: it prints exactly `tauri-cli 2.12.6`.
-4. [done] Run `cd src-tauri/ui && npm run check && npm test && npm run build`, then `git diff --exit-code -- src-tauri/ui/dist` from the project root — done when: all exit 0.
+1. [done] In `Sidebar.svelte`, replace the line `{@const linked = tunnel.profile.start_mode === "linked"}` with `{@const startMode = tunnel.profile.start_mode === "linked" ? "Linked" : tunnel.profile.start_mode.manual.autostart ? "Auto" : "Manual"}`, and replace the `<span class="mode-pill" ...>` element that follows (currently `title={linked ? "Runs while a Proxy uses it" : "Started by hand"}` and body `{linked ? "Linked" : "Manual"}`) with `<span class="mode-pill" title={startMode === "Linked" ? "Runs while a Proxy uses it" : startMode === "Auto" ? "Starts with the app" : "Started by hand"}>{startMode}</span>`. Make sure no other use of `linked` remains in that `{#each tunnels ...}` block — done when: `grep -n 'linked ?' src-tauri/ui/src/lib/components/Sidebar.svelte` prints nothing and `grep -c '{startMode}' src-tauri/ui/src/lib/components/Sidebar.svelte` prints 1.
+2. [done] In `TunnelEditor.svelte` `startModeLabel`, change the string `"Auto-start"` to `"Auto"` — done when: `grep -c '"Auto-start"' src-tauri/ui/src/lib/components/TunnelEditor.svelte` prints 0.
+3. [done] Run `cd src-tauri/ui && npm run check && npm test && npm run build` — done when: all three exit 0 (check reports 0 errors and 0 warnings).
 
 ## Verify
 ```sh
-git diff --exit-code ba4cf8fefcda115d43c4b7fca82989f5cf6c5487 -- src-tauri/ui/package.json src-tauri/ui/package-lock.json
-src-tauri/ui/node_modules/.bin/tauri --version | grep -qx 'tauri-cli 2.12.6'
-git diff --exit-code -- src-tauri/ui/dist
+cd /Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-gui
+test "$(grep -c '"Auto-start"' src-tauri/ui/src/lib/components/TunnelEditor.svelte)" = 0
+test "$(grep -c '{startMode}' src-tauri/ui/src/lib/components/Sidebar.svelte)" = 1
+(cd src-tauri/ui && npm run check && npm test && npm run build)
 ```
 
 ## Escalate when
-- `git apply` fails or reports a conflict → stop, set Status: needs-human — reason: the exact `git apply` output. Do not edit `package.json` or the lockfile by hand.
-- `npm ci` fails (network, registry, or integrity error) → stop, set Status: needs-human — reason: the last 30 lines of its output.
-- `npm run build` changes any file under `src-tauri/ui/dist/` → stop, set Status: needs-human — reason: `git status --porcelain -- src-tauri/ui/dist`.
+- `npm run check` reports a type error or warning in `Sidebar.svelte` that the exact replacement above does not fix → stop, set Status: needs-human — reason: the exact svelte-check output.
+- The sidebar markup at the cited lines does not match what sub-task 1 describes → stop, set Status: needs-human — reason: paste the current `{#each tunnels ...}` block.
 
 ## Log
-- (append-only, one line per event)
-- 2026-11-30: applied /tmp/f12-patches/gui-f11-npm.patch; git status --porcelain lists M src-tauri/ui/package-lock.json and M src-tauri/ui/package.json (plus .goal-ledger/ files)
-- 2026-11-30: ran cd src-tauri/ui && npm ci; exit 0; added 52 packages, audited 53 packages, 0 vulnerabilities
-- 2026-11-30: ran src-tauri/ui/node_modules/.bin/tauri --version from project root; prints exactly tauri-cli 2.12.6
-- 2026-11-30: ran cd src-tauri/ui && npm run check && npm test && npm run build; all exit 0 (check: 0 errors/0 warnings; test: 103 pass/0 fail; build: vite built OK); git diff --exit-code -- src-tauri/ui/dist → exit 0
+- phase-0001 started as ongoing; committed ledger only (recovery point)
+- sub-task 1 done: Sidebar.svelte now derives `startMode` (Linked/Auto/Manual) and renders a single `{startMode}` mode-pill with three-way tooltip; no `linked ?` remains
+- sub-task 2 done: TunnelEditor.svelte `startModeLabel` now reads "Auto" instead of "Auto-start"
+- sub-task 3 done: svelte-check 0/0, npm test 104 pass / 0 fail, npm run build succeeded
+- Verify block passed (both grep assertions + check/test/build)
 
 ## Evidence
-- (append-only: command → observed result)
-- git apply /tmp/f12-patches/gui-f11-npm.patch → exit 0; git status --porcelain → M .goal-ledger/phase-0001.md, M src-tauri/ui/package-lock.json, M src-tauri/ui/package.json
-- cd src-tauri/ui && npm ci → exit 0; added 52 packages, audited 53 packages, 0 vulnerabilities
-- src-tauri/ui/node_modules/.bin/tauri --version → prints exactly tauri-cli 2.12.6
-- cd src-tauri/ui && npm run check && npm test && npm run build → all exit 0 (check: 0 errors/0 warnings; test: 103 pass/0 fail; build: vite built OK); git diff --exit-code -- src-tauri/ui/dist → exit 0
-- ## Verify: git diff --exit-code ba4cf8fefcda115d43c4b7fca82989f5cf6c5487 -- src-tauri/ui/package.json src-tauri/ui/package-lock.json → exit 0; src-tauri/ui/node_modules/.bin/tauri --version | grep -qx 'tauri-cli 2.12.6' → exit 0; git diff --exit-code -- src-tauri/ui/dist → exit 0
+- `sed -n '225,246p' src-tauri/ui/src/lib/components/Sidebar.svelte` → shows `@const startMode` ternary and single `<span class="mode-pill" ...>{startMode}</span>`
+- `grep -n 'linked ?' src-tauri/ui/src/lib/components/Sidebar.svelte` → empty (no matches)
+- `grep -c '{startMode}' src-tauri/ui/src/lib/components/Sidebar.svelte` → 1
+- `grep -c '"Auto-start"' src-tauri/ui/src/lib/components/TunnelEditor.svelte` → 0
+- `(cd src-tauri/ui && npm run check && npm test && npm run build)` → check: 0 errors / 0 warnings; test: 104 pass / 0 fail; build: ✓ built in 402ms; VERIFY_BUILD_PASS
+- Verify block re-run from project root → check1 PASS, check2 PASS, VERIFY_BUILD_PASS

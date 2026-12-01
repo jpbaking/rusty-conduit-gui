@@ -202,14 +202,22 @@
     tunnel.start_mode === "linked"
       ? "Linked"
       : tunnel.start_mode.manual.autostart
-        ? "Auto-start"
+        ? "Auto"
         : "Manual",
   );
 
-  let activeTab = $state<TabId>("connection");
+  let activeTab = $state<TabId>(
+    store.selectedTunnelId === NEW_SESSION_ID
+      ? "connection"
+      : (ALL_TABS.find((tab) => tab.id === store.lastTunnelTab)?.id ?? "connection"),
+  );
   let tabButtons = $state<Partial<Record<TabId, HTMLButtonElement>>>({});
   const tabId = (id: TabId) => `${uid}-tab-${id}`;
   const panelId = (id: TabId) => `${uid}-panel-${id}`;
+  function pickTab(id: TabId) {
+    activeTab = id;
+    store.lastTunnelTab = id;
+  }
 
   $effect(() => {
     if (!tunnel.forward.enabled && activeTab === "mitm") {
@@ -218,7 +226,7 @@
   });
 
   async function focusTab(id: TabId) {
-    activeTab = id;
+    pickTab(id);
     await tick();
     tabButtons[id]?.focus();
   }
@@ -384,7 +392,7 @@
           aria-selected={activeTab === tab.id}
           aria-controls={panelId(tab.id)}
           tabindex={activeTab === tab.id ? 0 : -1}
-          onclick={() => (activeTab = tab.id)}
+          onclick={() => pickTab(tab.id)}
           onkeydown={(e) => onTabKeydown(e, index)}
           title={tab.title}
         >

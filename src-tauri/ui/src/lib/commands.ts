@@ -61,6 +61,7 @@ export interface CommandResults {
   list_proxies: ProxyView[];
   upsert_proxy: ProxySaveResult;
   delete_proxy: void;
+  reorder_proxies: void;
   duplicate_proxy: ProxySaveResult;
   start_proxy: void;
   stop_proxy: void;
@@ -79,6 +80,7 @@ export interface CommandResults {
   upsert_tunnel: Tunnel;
   delete_tunnel: DeleteResult;
   duplicate_tunnel: Tunnel;
+  reorder_tunnels: void;
   start_tunnel: void;
   stop_tunnel: void;
   restart_tunnel: void;
